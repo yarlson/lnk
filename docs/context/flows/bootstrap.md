@@ -4,21 +4,21 @@ Bootstrap is an opt-in escape hatch for "things you want done after cloning that
 
 ## Discovery
 
-`bootstrapper.Runner.FindScript`:
+`BootstrapRunner::find_script`:
 
-1. Confirms the repo is a Git repository (else `ErrNotInitialized`).
-2. Returns `"bootstrap.sh"` if `<repo>/bootstrap.sh` exists, else `""` with no error.
+1. Confirms the repo is a Git repository (else `ErrorKind::NotInitialized`).
+2. Returns `Some("bootstrap.sh")` if `<repo>/bootstrap.sh` exists, else `None` with no error.
 
-The CLI uses the empty-string return to mean "no bootstrap configured" rather than a hard failure.
+The CLI uses `None` to mean "no bootstrap configured" rather than a hard failure.
 
 ## Execution
 
-`bootstrapper.Runner.RunScript(scriptName, stdout, stderr, stdin)`:
+`BootstrapRunner::run_script_inherited(script_name)`:
 
-1. Stat `<repo>/<scriptName>` — `ErrBootstrapNotFound` if missing.
-2. `os.Chmod(scriptPath, 0755)` — `ErrBootstrapPerms` on failure.
-3. `exec.Command("bash", scriptPath)` with `cmd.Dir = repoPath` and the supplied stdio.
-4. Run; on non-zero exit, `ErrBootstrapFailed` with the underlying error string as a suggestion.
+1. Stat `<repo>/<script_name>` — `ErrorKind::BootstrapNotFound` if missing.
+2. Set executable permissions (`0755` on Unix) — `ErrorKind::BootstrapPerms` on failure.
+3. Run `bash bootstrap.sh` with `current_dir = repo_path` and inherited stdio.
+4. Run; on non-zero exit, `ErrorKind::BootstrapFailed` with the underlying error string as a suggestion.
 
 The script always runs through `bash`, regardless of the file's shebang or executable bit. Working directory is the repo path so the script can reference its sibling files with relative paths.
 
@@ -29,7 +29,7 @@ The script always runs through `bash`, regardless of the file's shebang or execu
 
 ## I/O wiring
 
-The CLI passes `os.Stdin`, `os.Stdout`, `os.Stderr` through to the script so it behaves like any other shell command: interactive prompts work, color codes pass through, and progress indicators render live. The lnk Writer's quiet/emoji/color settings do **not** filter the script's output.
+The CLI inherits stdin, stdout, and stderr for the script so it behaves like any other shell command: interactive prompts work, color codes pass through, and progress indicators render live. The lnk Writer's quiet/emoji/color settings do **not** filter the script's output.
 
 ## Boundaries
 

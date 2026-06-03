@@ -27,7 +27,7 @@ brew install lnk
 Or grab a binary from [releases](https://github.com/yarlson/lnk/releases), or build from source:
 
 ```bash
-go install github.com/yarlson/lnk@latest
+cargo install --locked --git https://github.com/yarlson/lnk lnk
 ```
 
 ## How it works
@@ -98,7 +98,7 @@ lnk doctor --dry-run                      # preview issues
 lnk doctor                                # fix broken symlinks & stale entries
 ```
 
-When restoring symlinks, if a real file exists at the target location (not a symlink), it will be renamed to `<path>.lnk-backup` to preserve your data before the symlink is created. Check for `.lnk-backup` files after running `doctor` or `pull` if you expect them.
+When restoring symlinks, if a real file exists at the target location (not a symlink), it will be renamed to `<path>.lnk-backup` to preserve your data before the symlink is created. If that backup path already exists, `lnk` stops instead of overwriting it. Check for `.lnk-backup` files after running `doctor` or `pull` if you expect them.
 
 ### Bootstrap
 
@@ -160,7 +160,8 @@ Available with all commands:
 ```bash
 git clone https://github.com/yarlson/lnk.git
 cd lnk
-make check    # fmt, vet, lint, test
+make check    # fmt, clippy, test, build
+make goreleaser-snapshot
 ```
 
 ## License

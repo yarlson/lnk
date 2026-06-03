@@ -47,15 +47,15 @@ The index file is staged as `.lnk` or `.lnk.<host>`.
 
 ## Hostname discovery
 
-- `lnk.GetCurrentHostname()` returns `os.Hostname()`. The CLI does not call this implicitly — `--host` is always opaque user input. Users typically run `lnk pull --host $(hostname)` after `lnk pull` on a fresh machine.
-- `cmd.findHostConfigs` enumerates hosts by listing `.lnk.*` files at the repo root (used by `lnk list --all` and `lnk init -r` for host-specific next-step hints).
+- `HostName::current()` shells out to `hostname`. The CLI does not call this implicitly — `--host` is an opaque user-supplied host label and must not contain path separators. Users typically run `lnk pull --host $(hostname)` after `lnk pull` on a fresh machine.
+- `init::host_configs` enumerates hosts by listing `.lnk.*` files at the repo root (used by `lnk list --all` and `lnk init -r` for host-specific next-step hints).
 
 ## Repo-detection rules
 
-`git.IsLnkRepository` decides whether an existing `.git` directory is safe to adopt during `lnk init`:
+`Git::is_lnk_repository` decides whether an existing `.git` directory is safe to adopt during `lnk init`:
 
 - No commits → treated as lnk-compatible (fresh repo).
 - All commit subjects start with `lnk:` → treated as an lnk repo.
-- Any commit subject without the `lnk:` prefix → not an lnk repo; `lnk init` errors with `ErrGitRepoExists`.
+- Any commit subject without the `lnk:` prefix → not an lnk repo; `lnk init` errors with `ErrorKind::GitRepoExists`.
 
-`initializer.HasUserContent` uses a different rule: it checks whether the directory contains `.lnk` or any `.lnk.*` file. This is the gate for `lnk init -r <url>` against a non-empty repo path; `--force` overrides it.
+`InitService::has_user_content` uses a different rule: it checks whether the directory contains `.lnk` or any `.lnk.*` file. This is the gate for `lnk init -r <url>` against a non-empty repo path; `--force` overrides it.

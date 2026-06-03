@@ -90,7 +90,7 @@ get_version() {
 
 # Download and install
 install_lnk() {
-    local platform version
+    local platform version archive_binary
 
     echo -e "${BLUE}🔗 Installing lnk...${NC}"
 
@@ -107,7 +107,8 @@ install_lnk() {
     echo -e "${BLUE}Downloading ${url}...${NC}"
 
     # Create temporary directory
-    local tmp_dir=$(mktemp -d)
+    local tmp_dir
+    tmp_dir=$(mktemp -d)
     cd "$tmp_dir"
 
     # Download the binary
@@ -132,12 +133,21 @@ install_lnk() {
         exit 1
     fi
 
+    archive_binary="$BINARY_NAME"
+    if [ ! -f "$archive_binary" ] && [ -f "${BINARY_NAME}.exe" ]; then
+        archive_binary="${BINARY_NAME}.exe"
+    fi
+    if [ ! -f "$archive_binary" ]; then
+        echo -e "${RED}Error: Archive did not contain ${BINARY_NAME}${NC}"
+        exit 1
+    fi
+
     # Make binary executable
-    chmod +x "$BINARY_NAME"
+    chmod +x "$archive_binary"
 
     # Install to system directory
     echo -e "${YELLOW}Installing to ${INSTALL_DIR} (requires sudo)...${NC}"
-    if ! sudo mv "$BINARY_NAME" "$INSTALL_DIR/"; then
+    if ! sudo mv "$archive_binary" "$INSTALL_DIR/$BINARY_NAME"; then
         echo -e "${RED}Error: Failed to install binary${NC}"
         exit 1
     fi

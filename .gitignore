@@ -6,18 +6,7 @@
 *.dylib
 /lnk
 
-# Test binary, built with `go test -c`
-*.test
-
-# Output of the go coverage tool
-*.out
-*.html
-
-# Go workspace file
-go.work
-go.work.sum
-
-# Build artifacts
+# Release/build artifacts
 dist/
 bin/
 
@@ -44,5 +33,9 @@ desktop.ini
 
 # GoReleaser artifacts
 goreleaser/
+
+# Cargo artifacts
 /target/
 .snap/
+.agents/skills/lgtm-*
+.lgtm/

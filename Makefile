@@ -1,13 +1,8 @@
 # Variables
 BINARY_NAME=lnk
-VERSION=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
-BUILD_TIME=$(shell date +%FT%T%z)
-LDFLAGS=-ldflags "-X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME)"
-
-# Go related variables
-GOBASE=$(shell pwd)
-GOBIN=$(GOBASE)/bin
-GOFILES=$(wildcard *.go)
+INSTALL_DIR=/usr/local/bin
+RUST_TARGET_DIR=target/release
+CARGO_ZIGBUILD_VERSION=0.22.3
 
 # Colors for pretty output
 RED=\033[0;31m
@@ -16,171 +11,142 @@ YELLOW=\033[0;33m
 BLUE=\033[0;34m
 NC=\033[0m # No Color
 
-.PHONY: help build test clean install uninstall fmt lint vet tidy run dev cross-compile release goreleaser-check goreleaser-snapshot
+.PHONY: help build test test-v clean install uninstall fmt lint run dev check rust-fmt rust-lint rust-test rust-build rust-check release-deps-check release goreleaser-check goreleaser-snapshot deps
 
 ## help: Show this help message
 help:
 	@echo "$(BLUE)Lnk CLI - Available targets:$(NC)"
 	@echo ""
 	@echo "$(GREEN)Development:$(NC)"
-	@echo "  build       Build the binary"
-	@echo "  test        Run tests"
-	@echo "  test-v      Run tests with verbose output"
-	@echo "  test-cover  Run tests with coverage"
+	@echo "  build       Build the Rust binary"
+	@echo "  test        Run Rust tests"
+	@echo "  test-v      Run Rust tests with verbose output"
 	@echo "  run         Run the application"
 	@echo "  dev         Development mode with file watching"
 	@echo ""
 	@echo "$(GREEN)Code Quality:$(NC)"
-	@echo "  fmt         Format Go code"
-	@echo "  lint        Run golangci-lint"
-	@echo "  vet         Run go vet"
-	@echo "  tidy        Tidy Go modules"
-	@echo "  check       Run all quality checks (fmt, vet, lint, test)"
+	@echo "  fmt         Check Rust formatting"
+	@echo "  lint        Run Rust clippy"
+	@echo "  check       Run all Rust quality checks"
 	@echo ""
 	@echo "$(GREEN)Installation:$(NC)"
-	@echo "  install     Install binary to /usr/local/bin"
-	@echo "  uninstall   Remove binary from /usr/local/bin"
+	@echo "  install     Install binary to $(INSTALL_DIR)"
+	@echo "  uninstall   Remove binary from $(INSTALL_DIR)"
 	@echo ""
 	@echo "$(GREEN)Release:$(NC)"
-	@echo "  cross-compile       Build for multiple platforms (legacy)"
-	@echo "  release             Create release builds (legacy)"
 	@echo "  goreleaser-check    Validate .goreleaser.yml config"
 	@echo "  goreleaser-snapshot Build snapshot release with GoReleaser"
+	@echo "  release             Build snapshot release artifacts"
 	@echo ""
 	@echo "$(GREEN)Utilities:$(NC)"
 	@echo "  clean       Clean build artifacts"
-	@echo "  deps        Install development dependencies"
+	@echo "  deps        Install cargo-zigbuild and print required release tools"
 
-## build: Build the binary
-build:
-	@echo "$(BLUE)Building $(BINARY_NAME)...$(NC)"
-	@go build $(LDFLAGS) -o $(BINARY_NAME) .
-	@echo "$(GREEN)✓ Build complete: $(BINARY_NAME)$(NC)"
+## build: Build the Rust release binary
+build: rust-build
 
-## test: Run tests
-test:
-	@echo "$(BLUE)Running tests...$(NC)"
-	@go test ./...
-	@echo "$(GREEN)✓ Tests passed$(NC)"
+## test: Run Rust tests
+test: rust-test
 
-## test-v: Run tests with verbose output
+## test-v: Run Rust tests with verbose output
 test-v:
-	@echo "$(BLUE)Running tests (verbose)...$(NC)"
-	@go test -v ./...
-
-## test-cover: Run tests with coverage
-test-cover:
-	@echo "$(BLUE)Running tests with coverage...$(NC)"
-	@go test -v -cover ./...
-	@go test -coverprofile=coverage.out ./
-	@go tool cover -html=coverage.out -o coverage.html
-	@echo "$(GREEN)✓ Coverage report generated: coverage.html$(NC)"
+	@echo "$(BLUE)Running Rust tests (verbose)...$(NC)"
+	@cargo test -- --nocapture
 
 ## run: Run the application
-run: build
-	@echo "$(BLUE)Running $(BINARY_NAME)...$(NC)"
-	@./$(BINARY_NAME)
+run:
+	@cargo run --
 
 ## dev: Development mode with file watching (requires entr)
 dev:
 	@echo "$(YELLOW)Development mode - watching for changes...$(NC)"
 	@echo "$(YELLOW)Install 'entr' if not available: brew install entr$(NC)"
-	@find . -name "*.go" | entr -r make run
+	@find src tests Cargo.toml -type f | entr -r cargo run --
 
-## fmt: Format Go code
-fmt:
-	@echo "$(BLUE)Formatting code...$(NC)"
-	@go fmt ./...
-	@echo "$(GREEN)✓ Code formatted$(NC)"
+## fmt: Check Rust formatting
+fmt: rust-fmt
 
-## lint: Run golangci-lint
-lint:
-	@echo "$(BLUE)Running linter...$(NC)"
-	@if command -v golangci-lint >/dev/null 2>&1; then \
-		golangci-lint run; \
-		echo "$(GREEN)✓ Linting complete$(NC)"; \
-	else \
-		echo "$(YELLOW)⚠ golangci-lint not found. Install with: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest$(NC)"; \
-	fi
+## lint: Run Rust clippy
+lint: rust-lint
 
-## vet: Run go vet
-vet:
-	@echo "$(BLUE)Running go vet...$(NC)"
-	@go vet ./...
-	@echo "$(GREEN)✓ Vet check passed$(NC)"
+## check: Run all Rust quality checks
+check: rust-check
 
-## tidy: Tidy Go modules
-tidy:
-	@echo "$(BLUE)Tidying modules...$(NC)"
-	@go mod tidy
-	@echo "$(GREEN)✓ Modules tidied$(NC)"
+## rust-fmt: Check Rust formatting
+rust-fmt:
+	@echo "$(BLUE)Checking Rust formatting...$(NC)"
+	@cargo fmt --all -- --check
+	@echo "$(GREEN)✓ Rust formatting clean$(NC)"
 
-## check: Run all quality checks
-check: fmt vet lint test
-	@echo "$(GREEN)✓ All quality checks passed$(NC)"
+## rust-lint: Run Rust clippy
+rust-lint:
+	@echo "$(BLUE)Running Rust clippy...$(NC)"
+	@cargo clippy --all-targets --all-features -- -D warnings
+	@echo "$(GREEN)✓ Rust linting complete$(NC)"
+
+## rust-test: Run Rust tests
+rust-test:
+	@echo "$(BLUE)Running Rust tests...$(NC)"
+	@cargo test
+	@echo "$(GREEN)✓ Rust tests passed$(NC)"
+
+## rust-build: Build Rust release binary
+rust-build:
+	@echo "$(BLUE)Building Rust release binary...$(NC)"
+	@cargo build --release
+	@echo "$(GREEN)✓ Rust release build complete: $(RUST_TARGET_DIR)/$(BINARY_NAME)$(NC)"
+
+## rust-check: Run all Rust checks
+rust-check: rust-fmt rust-lint rust-test rust-build
+	@echo "$(GREEN)✓ All Rust checks passed$(NC)"
 
 ## install: Install binary to /usr/local/bin
 install: build
-	@echo "$(BLUE)Installing $(BINARY_NAME) to /usr/local/bin...$(NC)"
-	@sudo cp $(BINARY_NAME) /usr/local/bin/
+	@echo "$(BLUE)Installing $(BINARY_NAME) to $(INSTALL_DIR)...$(NC)"
+	@sudo cp "$(RUST_TARGET_DIR)/$(BINARY_NAME)" "$(INSTALL_DIR)/"
 	@echo "$(GREEN)✓ $(BINARY_NAME) installed$(NC)"
 
 ## uninstall: Remove binary from /usr/local/bin
 uninstall:
 	@echo "$(BLUE)Uninstalling $(BINARY_NAME)...$(NC)"
-	@sudo rm -f /usr/local/bin/$(BINARY_NAME)
+	@sudo rm -f "$(INSTALL_DIR)/$(BINARY_NAME)"
 	@echo "$(GREEN)✓ $(BINARY_NAME) uninstalled$(NC)"
-
-## cross-compile: Build for multiple platforms
-cross-compile: clean
-	@echo "$(BLUE)Cross-compiling for multiple platforms...$(NC)"
-	@mkdir -p dist
-	@GOOS=linux GOARCH=amd64 go build $(LDFLAGS) -o dist/$(BINARY_NAME)-linux-amd64 .
-	@GOOS=linux GOARCH=arm64 go build $(LDFLAGS) -o dist/$(BINARY_NAME)-linux-arm64 .
-	@GOOS=darwin GOARCH=amd64 go build $(LDFLAGS) -o dist/$(BINARY_NAME)-darwin-amd64 .
-	@GOOS=darwin GOARCH=arm64 go build $(LDFLAGS) -o dist/$(BINARY_NAME)-darwin-arm64 .
-	@GOOS=windows GOARCH=amd64 go build $(LDFLAGS) -o dist/$(BINARY_NAME)-windows-amd64.exe .
-	@echo "$(GREEN)✓ Cross-compilation complete. Binaries in dist/$(NC)"
-
-## release: Create release builds with checksums
-release: cross-compile
-	@echo "$(BLUE)Creating release artifacts...$(NC)"
-	@cd dist && sha256sum * > checksums.txt
-	@echo "$(GREEN)✓ Release artifacts created in dist/$(NC)"
 
 ## clean: Clean build artifacts
 clean:
 	@echo "$(BLUE)Cleaning...$(NC)"
-	@rm -f $(BINARY_NAME)
+	@cargo clean
 	@rm -rf dist/
-	@rm -f coverage.out coverage.html
 	@echo "$(GREEN)✓ Clean complete$(NC)"
 
-## deps: Install development dependencies
+## deps: Install cargo-zigbuild and print required release tools
 deps:
-	@echo "$(BLUE)Installing development dependencies...$(NC)"
-	@go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
-	@if ! command -v goreleaser >/dev/null 2>&1; then \
-		echo "$(BLUE)Installing GoReleaser...$(NC)"; \
-		go install github.com/goreleaser/goreleaser@latest; \
-	fi
-	@echo "$(GREEN)✓ Dependencies installed$(NC)"
+	@echo "$(BLUE)Installing cargo-zigbuild...$(NC)"
+	@cargo install --locked cargo-zigbuild --version $(CARGO_ZIGBUILD_VERSION)
+	@command -v zig >/dev/null 2>&1 || echo "$(YELLOW)⚠ install Zig before release snapshots$(NC)"
+	@command -v goreleaser >/dev/null 2>&1 || echo "$(YELLOW)⚠ install GoReleaser before release snapshots$(NC)"
+	@echo "$(GREEN)✓ Rust release dependency check complete$(NC)"
+
+## release-deps-check: Check release tool availability
+release-deps-check:
+	@command -v goreleaser >/dev/null 2>&1 || { echo "$(RED)GoReleaser is required. Install it first.$(NC)"; exit 1; }
+	@command -v zig >/dev/null 2>&1 || { echo "$(RED)Zig is required for cargo-zigbuild cross builds.$(NC)"; exit 1; }
+	@command -v cargo-zigbuild >/dev/null 2>&1 || { echo "$(RED)cargo-zigbuild is required. Run: make deps$(NC)"; exit 1; }
 
 ## goreleaser-check: Validate GoReleaser configuration
 goreleaser-check:
 	@echo "$(BLUE)Validating GoReleaser configuration...$(NC)"
-	@if command -v goreleaser >/dev/null 2>&1; then \
-		goreleaser check; \
-		echo "$(GREEN)✓ GoReleaser configuration is valid$(NC)"; \
-	else \
-		echo "$(YELLOW)⚠ GoReleaser not found. Install with: make deps$(NC)"; \
-	fi
+	@goreleaser check
+	@echo "$(GREEN)✓ GoReleaser configuration is valid$(NC)"
 
 ## goreleaser-snapshot: Build snapshot release with GoReleaser
-goreleaser-snapshot: goreleaser-check
+goreleaser-snapshot: release-deps-check goreleaser-check
 	@echo "$(BLUE)Building snapshot release with GoReleaser...$(NC)"
-	@goreleaser build --snapshot --clean
+	@goreleaser release --snapshot --clean
 	@echo "$(GREEN)✓ Snapshot release built in dist/$(NC)"
 
+## release: Build snapshot release artifacts
+release: goreleaser-snapshot
+
 # Default target
-all: check build 
+all: check build
