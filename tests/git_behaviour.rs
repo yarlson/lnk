@@ -1,7 +1,13 @@
 //! How lnk drives git: remotes, conflicts, adoption and raw output.
 mod common;
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    path::PathBuf,
+    thread,
+};
 
 use common::{Sandbox, git, git_stdout};
 
@@ -285,4 +291,30 @@ fn push_refuses_during_a_cherry_pick_and_a_revert() {
         git(&sandbox.repo, &[operation, "--abort"]);
     }
     sandbox.ok(&["push"]);
+}
+
+#[test]
+fn init_without_a_terminal_fails_instead_of_asking_for_credentials() {
+    let sandbox = Sandbox::new("lnk-git");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/dotfiles.git", server.local_addr().unwrap());
+    thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"lnk\"\r\n\
+                  Content-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+
+    let mut command = sandbox.command(&["init", "-r", &url, "--force"]);
+    for name in ["GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_GLOBAL"] {
+        command.env_remove(name);
+    }
+    let output = command.env("NO_PROXY", "127.0.0.1").output().unwrap();
+
+    common::assert_failure(&output);
+    let text = common::combined_output(&output);
+    assert!(text.contains("terminal prompts disabled"), "{text}");
 }

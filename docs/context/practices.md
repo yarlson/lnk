@@ -54,7 +54,7 @@ Conventions and invariants that are enforced by code or test, not aspirational s
 - All git operations go through `git::Git`, which runs system `git` with a timeout: 30s for local operations, 5m for clone/push/pull.
 - Git runs without inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and similar variables, so it always works on the lnk repository.
 - When a process started by a hook keeps git's output open, lnk stops reading at the timeout and uses git's exit status.
-- Git runs with `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0` and no stdin, so it fails instead of asking for input.
+- Git runs with `LC_ALL=C` and no stdin. When lnk's stdin is not a terminal, lnk also sets `GIT_TERMINAL_PROMPT=0`, so git fails instead of asking for credentials. When it is a terminal, git can prompt on it, and an exported `GIT_TERMINAL_PROMPT` applies.
 - Paths given to `git add`, `rm` and `reset` are literal (`--literal-pathspecs`).
 - Remote operations use `origin`, or the first remote when there is no `origin`.
 - `Git::is_lnk_repository` decides whether init adopts an existing `.git`; see [repo-layout](repo-layout.md#repo-detection-rules).

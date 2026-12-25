@@ -1,5 +1,5 @@
 use std::{
-    io::{ErrorKind, Read},
+    io::{ErrorKind, IsTerminal, Read},
     path::Path,
     process::{Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver},
@@ -89,12 +89,12 @@ pub fn run_git_raw(
     for name in REPOSITORY_OVERRIDES {
         command.env_remove(name);
     }
+    set_terminal_prompt(&mut command, std::io::stdin().is_terminal());
     let mut child = command
         .args(args)
         .current_dir(working_dir)
-        // Messages are matched and shown in one language, and git never waits for input.
+        // Messages are matched and shown in one language.
         .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -135,6 +135,14 @@ pub fn run_git_raw(
         }
 
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Git prompts on `/dev/tty`, so a null stdin alone does not stop it. Without a
+/// terminal on lnk's own stdin, nobody is expected to answer.
+pub(super) fn set_terminal_prompt(command: &mut Command, stdin_is_terminal: bool) {
+    if !stdin_is_terminal {
+        command.env("GIT_TERMINAL_PROMPT", "0");
     }
 }
 

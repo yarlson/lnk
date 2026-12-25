@@ -1,8 +1,6 @@
-use std::{fs, path::Path, time::Duration};
+use std::{ffi::OsStr, fs, path::Path, process::Command, time::Duration};
 
-#[cfg(unix)]
-use super::command;
-use super::{DiffColor, Git, GitTimeouts};
+use super::{DiffColor, Git, GitTimeouts, command};
 use crate::{error::ErrorKind, fs::EntryKind, test_support::TestDir};
 
 fn init_repo(path: &Path) -> Git {
@@ -80,6 +78,20 @@ fn timeout_returns_even_when_a_grandchild_holds_the_pipes() {
 
     assert_eq!(err.kind(), &ErrorKind::GitTimeout);
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn git_prompts_are_disabled_only_without_a_terminal() {
+    let disabled = (OsStr::new("GIT_TERMINAL_PROMPT"), Some(OsStr::new("0")));
+
+    let mut without_terminal = Command::new("git");
+    command::set_terminal_prompt(&mut without_terminal, false);
+    assert_eq!(without_terminal.get_envs().collect::<Vec<_>>(), [disabled]);
+
+    // No override and no removal, so git inherits what the user exported.
+    let mut with_terminal = Command::new("git");
+    command::set_terminal_prompt(&mut with_terminal, true);
+    assert_eq!(with_terminal.get_envs().count(), 0);
 }
 
 #[test]
