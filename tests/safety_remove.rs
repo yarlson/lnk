@@ -13,10 +13,63 @@ fn force_remove_keeps_a_real_file_that_replaced_the_link() {
     fs::remove_file(&file).unwrap();
     fs::write(&file, "new and precious\n").unwrap();
 
-    sandbox.ok(&["rm", "--force", ".vimrc"]);
+    let text = sandbox.ok(&["rm", "--force", ".vimrc"]);
 
     assert_regular_file(&file, "new and precious\n");
+    assert_force_removed(&sandbox, ".vimrc");
+    assert!(text.contains("Left in place"), "{text}");
+}
+
+fn assert_force_removed(sandbox: &Sandbox, stored: &str) {
+    assert!(
+        fs::symlink_metadata(sandbox.repo.join(stored)).is_err(),
+        "the stored copy is still there"
+    );
     assert_eq!(sandbox.index(".lnk"), "");
+    assert_eq!(sandbox.status(), "");
+}
+
+#[test]
+fn force_remove_deletes_its_own_link_and_the_stored_copy() {
+    let sandbox = Sandbox::new("lnk-safe-rm");
+    let file = sandbox.write(".vimrc", "data\n");
+    sandbox.ok(&["add", ".vimrc"]);
+
+    let text = sandbox.ok(&["rm", "--force", ".vimrc"]);
+
+    assert!(
+        fs::symlink_metadata(&file).is_err(),
+        "the link is still there"
+    );
+    assert_force_removed(&sandbox, ".vimrc");
+    assert!(!text.contains("Left in place"), "{text}");
+}
+
+#[test]
+fn force_remove_keeps_links_that_do_not_lead_to_the_stored_copy() {
+    // The second target is in the repository, but it is not this entry's file.
+    for target in ["../elsewhere", "../lnk/bootstrap.sh"] {
+        let sandbox = Sandbox::new("lnk-safe-rm");
+        let file = sandbox.write(".vimrc", "data\n");
+        sandbox.ok(&["add", ".vimrc"]);
+        for path in [
+            sandbox.root.join("elsewhere"),
+            sandbox.repo.join("bootstrap.sh"),
+        ] {
+            fs::write(path, "other\n").unwrap();
+        }
+        common::git(&sandbox.repo, &["add", "-A"]);
+        common::git(&sandbox.repo, &["commit", "-m", "lnk: bootstrap"]);
+        common::unlink(&file);
+        common::symlink_file(target, &file);
+
+        let text = sandbox.ok(&["rm", "--force", ".vimrc"]);
+
+        assert!(is_symlink(&file), "{target}: the link was deleted");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "other\n");
+        assert_force_removed(&sandbox, ".vimrc");
+        assert!(text.contains("Left in place"), "{text}");
+    }
 }
 
 #[test]
@@ -29,12 +82,13 @@ fn force_remove_keeps_a_real_directory_that_replaced_the_link() {
         .unwrap();
     let file = sandbox.write(".app/file", "new\n");
 
-    sandbox.ok(&["rm", "--force", ".app"]);
+    let text = sandbox.ok(&["rm", "--force", ".app"]);
 
     assert_regular_file(&file, "new\n");
+    assert_force_removed(&sandbox, ".app");
+    assert!(text.contains("Left in place"), "{text}");
 }
 
-#[cfg(unix)]
 #[test]
 fn force_remove_keeps_a_link_into_another_hosts_storage() {
     let sandbox = Sandbox::new("lnk-safe-rm");
@@ -42,16 +96,19 @@ fn force_remove_keeps_a_link_into_another_hosts_storage() {
     sandbox.ok(&["add", ".vimrc"]);
     fs::create_dir_all(sandbox.repo.join("work.lnk")).unwrap();
     fs::write(sandbox.repo.join("work.lnk/.vimrc"), "work\n").unwrap();
+    common::git(&sandbox.repo, &["add", "-A"]);
+    common::git(&sandbox.repo, &["commit", "-m", "lnk: work"]);
     fs::remove_file(&file).unwrap();
-    common::symlink("../lnk/work.lnk/.vimrc", &file);
+    common::symlink_file("../lnk/work.lnk/.vimrc", &file);
 
-    sandbox.ok(&["rm", "--force", ".vimrc"]);
+    let text = sandbox.ok(&["rm", "--force", ".vimrc"]);
 
     assert!(is_symlink(&file), "the other host's link was deleted");
     assert_eq!(fs::read_to_string(&file).unwrap(), "work\n");
+    assert_force_removed(&sandbox, ".vimrc");
+    assert!(text.contains("Left in place"), "{text}");
 }
 
-#[cfg(unix)]
 #[test]
 fn force_remove_rolls_back_when_the_commit_fails() {
     let sandbox = Sandbox::new("lnk-safe-rm");
@@ -182,16 +239,25 @@ fn doctor_and_pull_report_permission_errors_instead_of_pruning() {
     let sandbox = Sandbox::new("lnk-safe-rm");
     sandbox.write(".app/config", "data\n");
     sandbox.ok(&["add", ".app/config"]);
+    common::push_to_new_remote(&sandbox.root, &sandbox.repo);
     let locked = sandbox.repo.join(".app");
     common::set_mode(&locked, 0o000);
 
-    let doctor = sandbox.lnk(&["doctor"]);
-    let preview = sandbox.lnk(&["doctor", "--dry-run"]);
+    let outputs = [
+        &["doctor"][..],
+        &["doctor", "--dry-run"],
+        &["--no-emoji", "pull"],
+    ]
+    .map(|args| sandbox.lnk(args));
     common::set_mode(&locked, 0o755);
 
-    common::assert_failure(&doctor);
-    common::assert_failure(&preview);
+    for output in outputs {
+        common::assert_failure(&output);
+        let text = common::combined_output(&output);
+        assert!(text.contains("unable to access managed file"), "{text}");
+    }
     assert_eq!(sandbox.index(".lnk"), ".app/config\n");
+    assert!(is_symlink(&sandbox.home_path(".app/config")));
 }
 
 #[test]
@@ -227,4 +293,147 @@ fn pull_reports_tracked_items_that_are_missing_from_storage() {
     assert!(text.contains("missing"), "{text}");
     assert!(text.contains(".gone"), "{text}");
     assert!(!text.contains("All symlinks already in place"), "{text}");
+}
+
+/// Puts `entries` into an index file and commits it.
+fn track(sandbox: &Sandbox, index: &str, entries: &str) {
+    fs::write(sandbox.repo.join(index), entries).unwrap();
+    common::git(&sandbox.repo, &["add", index]);
+    common::git(&sandbox.repo, &["commit", "-m", "lnk: track"]);
+}
+
+#[test]
+fn remove_never_follows_a_symlink_out_of_storage() {
+    let sandbox = Sandbox::new("lnk-safe-rm");
+    let external = sandbox.root.join("external");
+    let precious = common::write_file(&external, "config", "precious\n");
+    common::symlink_dir(&external, sandbox.repo.join("out"));
+    common::symlink_dir(".git", sandbox.repo.join("meta"));
+    // Host storage itself can also be a link.
+    common::symlink_dir(".git", sandbox.repo.join("work.lnk"));
+    track(&sandbox, ".lnk", "meta/config\nout/config\n");
+    track(&sandbox, ".lnk.work", "config\n");
+    let git_config = fs::read_to_string(sandbox.repo.join(".git/config")).unwrap();
+
+    for args in [
+        &["rm", "--force", "out/config"][..],
+        &["rm", "out/config"],
+        &["rm", "--force", "meta/config"],
+        &["rm", "meta/config"],
+        &["rm", "--force", "--host", "work", "config"],
+        &["rm", "--host", "work", "config"],
+    ] {
+        let text = sandbox.fail(args);
+        assert!(text.contains("escapes storage root"), "{args:?}: {text}");
+        assert_regular_file(&precious, "precious\n");
+        assert_regular_file(&sandbox.repo.join(".git/config"), &git_config);
+    }
+    assert_eq!(sandbox.index(".lnk"), "meta/config\nout/config\n");
+}
+
+#[test]
+fn remove_refuses_repository_metadata_in_common_storage() {
+    let sandbox = Sandbox::new("lnk-safe-rm");
+    let entries = [
+        ".git/config",
+        ".lnk",
+        ".lnk.work",
+        "WorkMac.lnk",
+        "WorkMac.lnk/.vimrc",
+    ];
+    fs::write(sandbox.repo.join(".lnk.work"), "x\n").unwrap();
+    // There is no `.lnk.WorkMac`, so the name alone must be enough.
+    common::write_file(&sandbox.repo, "WorkMac.lnk/.vimrc", "data\n");
+    track(&sandbox, ".lnk", &(entries.join("\n") + "\n"));
+
+    for entry in entries {
+        for args in [&["rm", entry][..], &["rm", "--force", entry]] {
+            let text = sandbox.fail(args);
+            assert!(text.contains("repository metadata"), "{args:?}: {text}");
+            assert!(sandbox.repo.join(entry).exists(), "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn host_scope_refuses_git_data_and_never_touches_common_metadata() {
+    let sandbox = Sandbox::new("lnk-safe-rm");
+    track(&sandbox, ".lnk", "x\n");
+    common::write_file(&sandbox.repo, "work.lnk/.git/config", "data\n");
+    fs::write(sandbox.repo.join(".lnk.work"), ".git/config\n").unwrap();
+
+    for args in [
+        &["rm", "--host", "work", ".git/config"][..],
+        &["rm", "--force", "--host", "work", ".git/config"],
+    ] {
+        let text = sandbox.fail(args);
+        assert!(text.contains("repository metadata"), "{args:?}: {text}");
+    }
+    assert!(sandbox.repo.join("work.lnk/.git/config").exists());
+    fs::remove_dir_all(sandbox.repo.join("work.lnk")).unwrap();
+    fs::remove_file(sandbox.repo.join(".lnk.work")).unwrap();
+
+    // Below host storage these names are ordinary files, which `add` accepts too.
+    for name in [".lnk", ".lnk.work", "WorkMac.lnk"] {
+        for force in [false, true] {
+            let file = sandbox.write(name, "mine\n");
+            sandbox.ok(&["add", "--host", "work", name]);
+            if force {
+                sandbox.ok(&["rm", "--force", "--host", "work", name]);
+            } else {
+                sandbox.ok(&["rm", "--host", "work", name]);
+                assert_regular_file(&file, "mine\n");
+            }
+            assert_eq!(sandbox.index(".lnk"), "x\n", "{name}");
+            assert_eq!(sandbox.index(".lnk.work"), "", "{name}");
+        }
+    }
+}
+
+#[test]
+fn remove_leaves_no_empty_directories_in_storage() {
+    for remove in [&["rm"][..], &["rm", "--force"]] {
+        let sandbox = Sandbox::new("lnk-safe-rm");
+        sandbox.write(".config/app/file", "data\n");
+        sandbox.write(".config/other", "data\n");
+        sandbox.ok(&["add", ".config/app/file", ".config/other"]);
+
+        sandbox.ok(&[remove, &[".config/app/file"]].concat());
+
+        assert!(!sandbox.repo.join(".config/app").exists(), "{remove:?}");
+        assert!(sandbox.repo.join(".config/other").exists(), "{remove:?}");
+        sandbox.write(".config/app/file", "data\n");
+        sandbox.ok(&["add", ".config/app"]);
+        assert!(is_symlink(&sandbox.home_path(".config/app")), "{remove:?}");
+    }
+}
+
+#[test]
+fn parent_components_after_a_symlink_mean_the_parent_of_its_target() {
+    for from_inside in [true, false] {
+        let sandbox = Sandbox::new("lnk-safe-rm");
+        fs::create_dir_all(sandbox.home_path("a/b")).unwrap();
+        let link = sandbox.home_path("link");
+        common::symlink_dir(sandbox.home_path("a/b"), &link);
+        let intended = sandbox.write("a/target", "intended\n");
+        let sibling = sandbox.write("target", "sibling\n");
+        sandbox.ok(&["add", "a/target", "target"]);
+
+        let (dir, path) = if from_inside {
+            (&link, "../target")
+        } else {
+            (&sandbox.home, "link/../target")
+        };
+        let output = sandbox
+            .command(&["rm", "--force", path])
+            .current_dir(dir)
+            .env("PWD", dir)
+            .output()
+            .unwrap();
+
+        common::assert_success(&output);
+        assert_eq!(sandbox.index(".lnk"), "target\n");
+        assert!(fs::symlink_metadata(&intended).is_err());
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), "sibling\n");
+    }
 }

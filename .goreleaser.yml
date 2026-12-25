@@ -6,6 +6,9 @@ project_name: lnk
 builds:
   - builder: rust
     binary: lnk
+    flags:
+      - --release
+      - --locked
     env:
       - LNK_VERSION={{ .Version }}
     targets:

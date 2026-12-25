@@ -10,11 +10,11 @@ use super::{AddMode, MutationService, relative_string};
 use crate::{
     error::{LnkError, Result},
     fs::{
-        FileSystem, RepoRelation, identity, repo_relation, storage_path_for_relative,
-        symlink_rejected,
+        FileSystem, RepoRelation, identity, is_physically_inside, physical_location, repo_relation,
+        storage_path_for_relative, symlink_rejected,
     },
     paths::{HostScope, ManagedPathContext},
-    tracker::all_managed_items,
+    tracker::{all_managed_items, is_layout_path},
 };
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -40,7 +40,7 @@ impl MutationService {
         let managed = self.managed()?;
         let mut files = Vec::new();
         for path in paths {
-            let absolute = ctx.absolute_path(path);
+            let absolute = ctx.absolute_path(path)?;
             let metadata = FileSystem::metadata_for_add(&absolute)?;
             if metadata.file_type().is_symlink() {
                 let relative = relative_string(&ctx.relative_path_for(&absolute)?)?;
@@ -84,10 +84,9 @@ impl MutationService {
                     .with_suggestion("the same file is listed more than once"));
             }
             if source.is_dir() {
-                check_directory(&managed, source, &relative)?;
+                check_directory(&managed, &ctx.home_dir, source, &relative)?;
             }
-            let storage_path =
-                storage_path_for_relative(self.tracker.host_storage_path(), &relative)?;
+            let storage_path = self.tracker.confined_storage_path(&relative)?;
             if path_exists(&storage_path)? {
                 return Err(LnkError::filesystem("storage path already exists")
                     .with_path(&storage_path)
@@ -104,7 +103,14 @@ impl MutationService {
         }
 
         for file in &validated {
-            if file.source.ancestors().skip(1).any(|dir| {
+            // A symlinked parent has other ancestors than its spelling shows.
+            let location = physical_location(&file.source);
+            let mut parents = file
+                .source
+                .ancestors()
+                .skip(1)
+                .chain(location.ancestors().skip(1));
+            if parents.any(|dir| {
                 identity(dir).is_ok_and(|dir_identity| identities.contains(&dir_identity))
             }) {
                 return Err(LnkError::filesystem("paths in this command overlap")
@@ -130,7 +136,7 @@ impl MutationService {
         managed: &Managed,
         source: &Path,
     ) -> Result<String> {
-        let relative_path = ctx.relative_path_for(source)?;
+        let relative_path = ctx.relative_name_for(source)?;
         let relative = relative_string(&relative_path)?;
         if relative.contains(['\n', '\r']) {
             return Err(
@@ -153,6 +159,7 @@ impl MutationService {
                 )),
             );
         }
+        ctx.relative_path_for(source)?;
         match repo_relation(source, self.repo_path.as_path()) {
             RepoRelation::Inside => {
                 return Err(
@@ -185,17 +192,19 @@ fn is_reserved(relative: &str, scope: &HostScope) -> bool {
     if relative.split('/').any(|name| name == ".git") {
         return true;
     }
-    if *scope != HostScope::Common {
-        return false;
-    }
-    let root = relative.split('/').next().unwrap_or_default();
-    root.starts_with(".lnk.") || root.ends_with(".lnk") || root == "bootstrap.sh"
+    *scope == HostScope::Common
+        && (is_layout_path(&relative) || relative.split('/').next() == Some("bootstrap.sh"))
 }
 
 /// A directory moved as one item must not break links or hold a repository.
-fn check_directory(managed: &Managed, source: &Path, relative: &str) -> Result<()> {
+fn check_directory(managed: &Managed, home: &Path, source: &Path, relative: &str) -> Result<()> {
     let prefix = format!("{relative}/");
-    if managed.all.iter().any(|item| item.starts_with(&prefix)) {
+    if managed.all.iter().any(|item| {
+        item.starts_with(&prefix)
+            // The entry may name this directory through a symlink or in another case.
+            || storage_path_for_relative(home, item)
+                .is_ok_and(|path| is_physically_inside(&path, source))
+    }) {
         return Err(LnkError::already_managed(relative)
             .with_suggestion("it holds files that are already managed; see 'lnk list --all'"));
     }
@@ -209,7 +218,24 @@ fn check_directory(managed: &Managed, source: &Path, relative: &str) -> Result<(
                 ),
         );
     }
+    if !contains_file(source)? {
+        return Err(LnkError::filesystem("cannot manage an empty directory")
+            .with_path(source)
+            .with_suggestion("Git does not store empty directories; add a file to it first"));
+    }
     Ok(())
+}
+
+/// Whether anything below `dir` is not a directory, so that Git can store it.
+fn contains_file(dir: &Path) -> Result<bool> {
+    for entry in sorted_entries(dir)? {
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|err| walk_failed(&path, &err))?;
+        if !file_type.is_dir() || contains_file(&path)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn find_git_entry(dir: &Path) -> Result<Option<PathBuf>> {

@@ -1,6 +1,6 @@
 # Doctor Flow
 
-`lnk doctor` scans for two issue classes and either reports them (`--dry-run`) or fixes them. Scope is determined by `--host` (default: common configuration).
+`lnk doctor` scans for three issue classes (invalid entries, broken symlinks and unsafe entries) and either reports them (`--dry-run`) or fixes them. Scope is determined by `--host` (default: common configuration).
 
 ## Issues detected
 
@@ -19,7 +19,13 @@ Only "not found" (or a parent that is a file) counts as missing. A permission or
 
 ### Unsafe entries
 
-An entry whose home path is the lnk repository or a parent of it cannot be restored. It is reported, and `fix` leaves it alone.
+An entry is unsafe, so that `fix` only reports it, if any of these is true:
+
+- Its home path is the lnk repository, inside it, or a parent of it.
+- A symlinked parent takes its home path out of the home directory, or a symlink stored in the repository is on the way to it.
+- A symlink inside the repository is on the way to its stored file, or the stored file belongs to git, an index or host storage.
+
+A user's own symlinked parent that stays inside the home directory (`~/.vim -> ~/cloud/vim`) is safe.
 
 ## Result shape
 
@@ -36,7 +42,7 @@ pub struct DoctorResult {
 
 ## Preview (`lnk doctor --dry-run`)
 
-`DoctorService::preview` runs both scans and returns the `DoctorResult` without mutating anything. The CLI renders broken symlinks and invalid entries in two separate sections and tells the user to re-run without `--dry-run` to apply.
+`DoctorService::preview` runs all scans and returns the `DoctorResult` without mutating anything. An entry that is listed twice counts once. The CLI renders each issue class in its own section. It suggests a run without `--dry-run` only when that run can repair something.
 
 ## Fix (`lnk doctor`)
 
@@ -45,9 +51,11 @@ pub struct DoctorResult {
 1. Run `preview` to compute the `DoctorResult`.
 2. If there are no issues, return early.
 3. If any broken symlinks were found, call `SyncService::restore_symlinks_for_items`. This is the same code path used by `lnk pull` and includes the `.lnk-backup` rename safety net for pre-existing real files, including refusal to overwrite an existing backup path.
-4. If any invalid entries were found, rewrite the index without them, `git add` the index file, and, if that staged a change, commit with `lnk: cleaned N invalid entry|entries` (singular/plural picked by count).
+4. If any invalid entries were found, rewrite the index without them, `git add` the index file, and, if that staged a change, commit with `lnk: cleaned N invalid entry|entries` (singular/plural picked by count). If git fails, the index file and the git index are restored.
 
 The CLI then renders sections for fixed broken symlinks (including any backup notice for files renamed to `.lnk-backup`), removed invalid entries, and a summary of all fixes applied. It suggests `lnk push` to sync the cleanup commit to the remote.
+
+If unsafe entries remain, the heading says that the repair was partial or not possible, and the command exits non-zero, also with `--quiet`.
 
 ## Notes on scope
 

@@ -121,3 +121,58 @@ fn init_shows_a_home_relative_location() {
     let text = combined_output(&output);
     assert!(text.contains("Location: ~/.config/lnk"), "{text}");
 }
+
+#[test]
+fn hosts_that_cannot_name_an_index_file_are_rejected() {
+    let sandbox = Sandbox::new("lnk-cli");
+    let file = sandbox.write(".vimrc", "data\n");
+
+    for host in [
+        "D:evil", "work~", "work.swp", "wo\trk", "wo\nrk", "wo\x1brk",
+    ] {
+        for args in [
+            &["add", "--host", host, ".vimrc"][..],
+            &["list", "--host", host],
+        ] {
+            let text = sandbox.fail(args);
+            assert!(text.contains("hostname must not"), "{args:?}: {text}");
+        }
+        assert!(!is_symlink(&file), "{host:?}");
+    }
+}
+
+#[test]
+fn list_all_does_not_confuse_hosts_that_differ_by_a_space() {
+    let sandbox = Sandbox::new("lnk-cli");
+    fs::write(sandbox.repo.join(".lnk.work"), ".zshrc\n").unwrap();
+    fs::write(sandbox.repo.join(".lnk. work"), ".vimrc\n").unwrap();
+
+    let text = sandbox.ok(&["--no-emoji", "list", "--all"]);
+
+    assert!(text.contains("Host:  work (error:"), "{text}");
+    assert_eq!(text.matches(".zshrc").count(), 1, "{text}");
+}
+
+#[test]
+fn a_missing_repository_is_reported_before_a_missing_home() {
+    let sandbox = Sandbox::new("lnk-cli");
+
+    for args in [
+        &["add", ".vimrc"][..],
+        &["add", "--dry-run", ".vimrc"],
+        &["rm", ".vimrc"],
+        &["rm", "--force", ".vimrc"],
+    ] {
+        let output = sandbox
+            .command(args)
+            .env("LNK_HOME", sandbox.root.join("nothing"))
+            .env_remove("HOME")
+            .env_remove("USERPROFILE")
+            .env_remove("HOMEDRIVE")
+            .output()
+            .unwrap();
+        common::assert_failure(&output);
+        let text = combined_output(&output);
+        assert!(text.contains("not initialized"), "{args:?}: {text}");
+    }
+}

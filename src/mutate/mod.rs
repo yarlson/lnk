@@ -41,35 +41,15 @@ pub struct AddInfo {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct RemoveInfo {
+    pub source: PathBuf,
     pub leftover: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ForceRemoveInfo {
+    pub source: PathBuf,
     /// Something at the home path that is not this configuration's link.
     pub kept: Option<PathBuf>,
-}
-
-/// Collects undo steps that fail, so that the original error still reports them.
-#[derive(Debug, Default)]
-struct Rollback {
-    failures: Vec<String>,
-}
-
-impl Rollback {
-    fn attempt<T>(&mut self, step: Result<T>) {
-        if let Err(err) = step {
-            self.failures.push(err.to_string());
-        }
-    }
-
-    fn finish(self, cause: LnkError) -> LnkError {
-        if self.failures.is_empty() {
-            cause
-        } else {
-            cause.add_note(format!("rollback incomplete: {}", self.failures.join("; ")))
-        }
-    }
 }
 
 impl MutationService {
@@ -122,4 +102,36 @@ fn basename(relative_path: &str) -> &str {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(relative_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AddMode, MutationService};
+    use crate::{
+        git::Git,
+        paths::{HostScope, RepoPath, RepoPathInput},
+        test_support::TestDir,
+    };
+
+    #[test]
+    fn empty_paths_are_rejected_by_every_operation() {
+        let dir = TestDir::new("lnk-mutate");
+        Git::new(dir.path()).init().unwrap();
+        let repo_path = RepoPath::resolve(RepoPathInput {
+            lnk_home: Some(dir.path().to_path_buf()),
+            xdg_config_home: None,
+            home_dir: None,
+        });
+        let service = MutationService::new(repo_path, HostScope::Common);
+        let empty = [String::new()];
+
+        for err in [
+            service.preview_add(&empty, AddMode::AsGiven).unwrap_err(),
+            service.add(&empty, AddMode::Recursive, None).unwrap_err(),
+            service.remove("").unwrap_err(),
+            service.remove_force("").unwrap_err(),
+        ] {
+            assert_eq!(err.message(), "path is empty");
+        }
+    }
 }

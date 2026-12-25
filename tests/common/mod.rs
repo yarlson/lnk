@@ -105,6 +105,8 @@ pub fn git_output(dir: &Path, args: &[&str]) -> Output {
         .env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", "core.autocrlf")
         .env("GIT_CONFIG_VALUE_0", "false")
+        .env_remove("GIT_EDITOR")
+        .env_remove("GIT_SEQUENCE_EDITOR")
         .output()
         .unwrap()
 }
@@ -231,16 +233,56 @@ pub fn set_mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-#[cfg(unix)]
+/// Git for Windows runs `#!/bin/sh` hooks itself and has no executable bit.
 pub fn install_failing_pre_commit_hook(repo: &Path) {
     let hook = repo.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
     fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
     set_mode(&hook, 0o755);
 }
 
-#[cfg(unix)]
-pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+pub fn symlink_file(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+    #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(native(target.as_ref()), link).unwrap();
+}
+
+pub fn symlink_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(native(target.as_ref()), link).unwrap();
+}
+
+/// Windows does not follow a relative link target that contains `/`.
+#[cfg(windows)]
+fn native(target: &Path) -> PathBuf {
+    target.components().collect()
+}
+
+/// Deletes a link to a file or, as Windows requires, to a directory.
+pub fn unlink(link: &Path) {
+    assert!(is_symlink(link), "{} is not a link", link.display());
+    fs::remove_file(link)
+        .or_else(|_| fs::remove_dir(link))
+        .unwrap();
+}
+
+pub fn commit_count(repo: &Path) -> usize {
+    let output = git_output(repo, &["rev-list", "--count", "--all"]);
+    output_text(&output.stdout).trim().parse().unwrap()
+}
+
+/// Creates a bare repository, and pushes the current state of `repo` to it.
+pub fn push_to_new_remote(root: &TestDir, repo: &Path) -> PathBuf {
+    let remote = root.join("remote.git");
+    fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "--bare", "--initial-branch=main"]);
+    git(repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(repo, &["push", "-u", "origin", "main"]);
+    remote
 }
 
 fn output_text(bytes: &[u8]) -> String {

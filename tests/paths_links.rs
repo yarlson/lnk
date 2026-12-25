@@ -5,12 +5,11 @@ use std::fs;
 
 use common::{Sandbox, assert_regular_file, git_stdout};
 
-#[cfg(unix)]
 #[test]
 fn accepts_a_home_directory_reached_through_a_symlink() {
     let sandbox = Sandbox::new("lnk-paths");
     let linked_home = sandbox.root.join("linked-home");
-    common::symlink(&sandbox.home, &linked_home);
+    common::symlink_dir(&sandbox.home, &linked_home);
     sandbox.write(".vimrc", "data\n");
     sandbox.write(".bashrc", "data\n");
 
@@ -30,12 +29,11 @@ fn accepts_a_home_directory_reached_through_a_symlink() {
     assert_eq!(sandbox.index(".lnk"), ".bashrc\n.vimrc\n");
 }
 
-#[cfg(unix)]
 #[test]
 fn links_inside_a_symlinked_parent_resolve_and_pass_doctor() {
     let sandbox = Sandbox::new("lnk-paths");
     fs::create_dir_all(sandbox.home_path("cloud/sync/vim")).unwrap();
-    common::symlink(
+    common::symlink_dir(
         sandbox.home_path("cloud/sync/vim"),
         sandbox.home_path(".vim"),
     );

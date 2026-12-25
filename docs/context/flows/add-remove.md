@@ -7,19 +7,19 @@ The `add` family is the most defensively-coded path in the codebase because it m
 `src/cli/mutate.rs` routes `add` to `MutationService::add`. All checks run before the first change (`src/mutate/validate.rs`):
 
 - The path exists and is a regular file or directory. Symlinks are refused.
-- It is inside the home directory, and is not the home directory.
+- It is inside the home directory, and is not the home directory. A symlinked parent must not lead out of the home directory. `..` after a symlink means the parent of the link's target, as for the operating system.
 - It is not the lnk repository, inside it, or a parent of it.
 - Its name is not reserved (see [repo-layout](../repo-layout.md#reserved-names)) and has no line break.
 - It is not already managed, and no parent is managed in any scope.
-- A directory holds no managed item and no `.git` entry.
-- One command does not name the same file twice (compared by file identity) or a directory and a file inside it.
+- A directory holds no managed item (also when the item is named through a symlink or in another case) and no `.git` entry, and is not empty.
+- One command does not name the same file twice (compared by file identity) or a directory and a file inside it, also through a symlinked parent.
 - The storage path is free.
 
 ## Process and commit
 
 For each file: `FileSystem::move_path` into storage, create the relative symlink, add the index entry. Then stage every storage path and the index, and make one commit: `lnk: added <basename>`, `lnk: added N files`, or `lnk: added N files recursively`.
 
-A failure undoes the completed files in reverse order and restores the index file. A failed commit also unstages the changes.
+A failure undoes the completed files in reverse order and restores the index file. Directories that become empty in storage are deleted. An undo step that depends on a failed step is skipped, and the error lists what could not be undone. A failed commit also unstages the changes.
 
 Success output lists up to 5 source files, rendered home-relative (~/dir/file) via `display_source_path`, then "... and N more files".
 
@@ -47,12 +47,14 @@ Output displays all files using `display_source_path`, which renders paths as ho
 6. Remove the index entry.
 7. `git rm --cached`, stage the index, commit `lnk: removed <basename>`.
 
-A failure in steps 5-7 puts back the stored file, symlink, index entry and git index.
+A failure in steps 5-7 puts back the stored file, symlink, index entry and git index. After success, parent directories that are now empty in storage are deleted.
+
+Both forms of `rm` refuse an entry that belongs to git, an index or host storage, and an entry that a symlink inside the repository would lead elsewhere.
 
 Output displays the removal summary and confirms the original file was restored. When `--host` is set, the host name is included in the success message.
 
 ## Force remove (`lnk rm --force <file>`)
 
-`MutationService::remove_force` is for cases where the symlink is already gone. It removes the home path only if it is a symlink to the expected file or into the active scope's storage; anything else is kept and reported. It then drops the index entry, commits `lnk: force removed <basename>`, and deletes the stored copy. If the commit fails, the symlink, index entry and git index are restored.
+`MutationService::remove_force` is for cases where the symlink is already gone. It removes the home path only if it is a symlink to the expected file; anything else is kept and reported. It then drops the index entry, commits `lnk: force removed <basename>`, and deletes the stored copy. If the commit fails, the symlink, index entry and git index are restored.
 
 Output explicitly states "Tracking cleanup only — no file was restored to your home directory". When `--host` is set, the host name is included in the message.

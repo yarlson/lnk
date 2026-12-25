@@ -155,3 +155,19 @@ fn a_directory_named_bootstrap_sh_is_not_a_script() {
     assert_success(&output);
     assert!(combined_output(&output).contains("No bootstrap script found"));
 }
+
+#[cfg(unix)]
+#[test]
+fn manual_bootstrap_fails_when_the_script_fails() {
+    let root = TestDir::new("lnk-bootstrap");
+    let repo = seed_repo(&root, "lnk", &[("bootstrap.sh", "echo started\nexit 7\n")]);
+
+    let output = run_lnk(&repo, &["--no-emoji", "bootstrap"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let text = combined_output(&output);
+    assert!(text.contains("started"), "{text}");
+    assert!(text.contains("bootstrap script failed"), "{text}");
+    assert!(text.contains('7'), "{text}");
+    assert!(!text.contains("completed successfully"), "{text}");
+}

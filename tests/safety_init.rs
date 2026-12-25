@@ -122,3 +122,83 @@ fn refuses_to_replace_the_home_directory() {
         "data"
     );
 }
+
+#[test]
+fn refuses_to_replace_a_directory_that_holds_a_symlinked_home() {
+    let root = TestDir::new("lnk-safe-init");
+    let remote = seed_repo(&root, "remote", &[(".lnk", "")]);
+    let real_home = root.join("mnt/users/alice");
+    fs::create_dir_all(&real_home).unwrap();
+    fs::write(real_home.join("precious"), "data").unwrap();
+    // `lnk_in` uses `home` below the current directory as `$HOME`.
+    common::symlink_dir(&real_home, root.join("home"));
+
+    for lnk_home in ["home", ".", "mnt/users/alice", "mnt/users", "mnt"] {
+        let output = lnk_in(
+            &root.join("."),
+            root.join(lnk_home).to_str().unwrap(),
+            &["init", "--force", "-r", remote.to_str().unwrap()],
+        );
+
+        assert_failure(&output);
+        let text = combined_output(&output);
+        assert!(
+            text.contains("refusing to replace a directory that contains your home directory"),
+            "{lnk_home}: {text}"
+        );
+        assert_eq!(
+            fs::read_to_string(real_home.join("precious")).unwrap(),
+            "data"
+        );
+        assert!(common::is_symlink(&root.join("home")), "{lnk_home}");
+    }
+}
+
+/// Git makes its object files read-only, which blocks their deletion on Windows.
+#[test]
+fn force_replaces_an_initialized_repository_and_leaves_no_siblings() {
+    let root = TestDir::new("lnk-safe-init");
+    let remote = seed_repo(&root, "remote", &[(".lnk", ".bashrc\n")]);
+    seed_repo(&root, "dot", &[(".lnk", ".vimrc\n"), (".vimrc", "old\n")]);
+
+    let output = lnk_in(
+        &root.join("."),
+        "dot",
+        &["init", "--force", "-r", remote.to_str().unwrap()],
+    );
+
+    assert_success(&output);
+    assert!(!combined_output(&output).contains("Could not delete"));
+    assert_eq!(
+        fs::read_to_string(root.join("dot/.lnk")).unwrap(),
+        ".bashrc\n"
+    );
+    assert_eq!(entries(&root.join(".")), ["dot", "remote"]);
+}
+
+#[test]
+fn an_empty_remote_url_is_an_error_not_a_local_init() {
+    let root = TestDir::new("lnk-safe-init");
+
+    for url in ["", "  "] {
+        let output = lnk_in(&root.join("."), "dot", &["init", "-r", url]);
+
+        assert_failure(&output);
+        let text = combined_output(&output);
+        assert!(text.contains("remote URL is empty"), "{text}");
+        assert!(!root.join("dot").exists());
+    }
+}
+
+#[test]
+fn does_not_adopt_a_repository_that_git_cannot_read() {
+    let root = TestDir::new("lnk-safe-init");
+    fs::create_dir_all(root.join("dot/.git")).unwrap();
+    fs::write(root.join("dot/.lnk"), ".vimrc\n").unwrap();
+
+    let output = lnk_in(&root.join("."), "dot", &["init"]);
+
+    assert_failure(&output);
+    let text = combined_output(&output);
+    assert!(!text.contains("adopted"), "{text}");
+}

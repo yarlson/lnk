@@ -53,7 +53,10 @@ pub(super) fn execute(
     let force = matches.get_flag("force");
     let mut writer = output::Writer::new(std::io::stdout(), style, settings.quiet);
 
-    if force && remote.is_some_and(|url| !url.is_empty()) && service.has_existing_content()? {
+    if force
+        && remote.is_some_and(|url| !url.trim().is_empty())
+        && service.has_existing_content()?
+    {
         writer
             .writeln(output::warning(
                 "Using --force flag: this will overwrite the existing lnk directory",

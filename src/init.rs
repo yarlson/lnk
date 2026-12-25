@@ -38,10 +38,11 @@ impl InitService {
 
     pub fn init(&self, options: InitOptions<'_>) -> Result<InitOutcome> {
         match options.remote_url {
-            Some(remote_url) if !remote_url.is_empty() => {
-                self.clone_remote(remote_url, options.force)
+            Some(remote_url) if remote_url.trim().is_empty() => {
+                Err(LnkError::environment("remote URL is empty"))
             }
-            _ => self.init_local(),
+            Some(remote_url) => self.clone_remote(remote_url, options.force),
+            None => self.init_local(),
         }
     }
 

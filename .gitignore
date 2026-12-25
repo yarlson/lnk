@@ -36,6 +36,7 @@ goreleaser/
 
 # Cargo artifacts
 /target/
+.zig-cache/
 .snap/
 .agents/skills/lgtm-*
 .lgtm/

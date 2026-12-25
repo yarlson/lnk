@@ -1,12 +1,26 @@
 use std::{
-    io::Read,
+    io::{ErrorKind, Read},
     path::Path,
     process::{Command, ExitStatus, Stdio},
+    sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
 };
 
 use crate::error::{LnkError, Result};
+
+/// Set by Git for its hooks, and able to point every command at another repository.
+const REPOSITORY_OVERRIDES: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+];
+/// Time to collect output that git wrote just before it exited at the deadline.
+const MIN_DRAIN: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TimeoutKind {
@@ -71,7 +85,11 @@ pub fn run_git_raw(
         return Err(LnkError::git_timeout());
     }
 
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    for name in REPOSITORY_OVERRIDES {
+        command.env_remove(name);
+    }
+    let mut child = command
         .args(args)
         .current_dir(working_dir)
         // Messages are matched and shown in one language, and git never waits for input.
@@ -91,23 +109,24 @@ pub fn run_git_raw(
         .stderr
         .take()
         .ok_or_else(|| LnkError::git("failed to capture git stderr"))?;
-    let stdout_reader = thread::spawn(move || read_pipe(stdout));
-    let stderr_reader = thread::spawn(move || read_pipe(stderr));
-    let started = Instant::now();
+    let stdout = read_in_background(stdout);
+    let stderr = read_in_background(stderr);
+    let deadline = Instant::now() + timeout;
 
     loop {
         if let Some(status) = child
             .try_wait()
             .map_err(|err| LnkError::git(format!("failed to wait for git: {err}")))?
         {
+            let deadline = deadline.max(Instant::now() + MIN_DRAIN);
             return Ok(GitOutput {
                 status,
-                stdout: join_pipe(stdout_reader)?,
-                stderr: join_pipe(stderr_reader)?,
+                stdout: collect_output(&stdout, deadline)?,
+                stderr: collect_output(&stderr, deadline)?,
             });
         }
 
-        if started.elapsed() >= timeout {
+        if Instant::now() >= deadline {
             // Both can only fail if git has already exited. The readers stay
             // detached: a grandchild can hold the pipes open long after git dies.
             let _ = child.kill();
@@ -119,17 +138,46 @@ pub fn run_git_raw(
     }
 }
 
-fn read_pipe(mut pipe: impl Read) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes)?;
-    Ok(bytes)
+fn read_in_background(mut pipe: impl Read + Send + 'static) -> Receiver<std::io::Result<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buffer = [0; 8192];
+        loop {
+            let chunk = match pipe.read(&mut buffer) {
+                Ok(0) => return,
+                Ok(count) => Ok(buffer[..count].to_vec()),
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) => Err(err),
+            };
+            let failed = chunk.is_err();
+            if sender.send(chunk).is_err() || failed {
+                return;
+            }
+        }
+    });
+    receiver
 }
 
-fn join_pipe(handle: thread::JoinHandle<std::io::Result<Vec<u8>>>) -> Result<Vec<u8>> {
-    handle
-        .join()
-        .map_err(|_| LnkError::git("failed to join git output reader"))?
-        .map_err(|err| LnkError::git(format!("failed to read git output: {err}")))
+/// Collects output until the pipe closes. A process that a hook left running can
+/// hold it open; at the deadline, git's own result still counts, because an
+/// error here would undo files for a commit that exists.
+fn collect_output(
+    chunks: &Receiver<std::io::Result<Vec<u8>>>,
+    deadline: Instant,
+) -> Result<Vec<u8>> {
+    let mut output = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Ok(chunk) = chunks.recv_timeout(remaining) else {
+            return Ok(output);
+        };
+        output.extend(
+            chunk.map_err(|err| LnkError::git(format!("failed to read git output: {err}")))?,
+        );
+        if remaining.is_zero() {
+            return Ok(output);
+        }
+    }
 }
 
 /// Git reports merge conflicts and "nothing to commit" on stdout, not stderr.

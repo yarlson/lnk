@@ -43,7 +43,10 @@ fn rejects_ancestor_and_descendant_in_one_batch() {
         ["add", ".config/app", ".config/app/file"],
         ["add", ".config/app/file", ".config/app"],
     ] {
-        sandbox.fail(&args);
+        let dry_run = sandbox.fail(&[args[0], "--dry-run", args[1], args[2]]);
+        assert!(dry_run.contains("overlap"), "{dry_run}");
+        let text = sandbox.fail(&args);
+        assert!(text.contains("overlap"), "{text}");
         assert_regular_file(&file, "data\n");
         assert!(!is_symlink(&sandbox.home_path(".config/app")));
         assert!(!sandbox.repo.join(".config/app").exists());
@@ -175,16 +178,15 @@ fn rejects_a_directory_with_a_nested_git_repository_unless_recursive() {
     assert!(sandbox.home_path(".vim/plugin/.git").is_dir());
 }
 
-#[cfg(unix)]
 #[test]
 fn rejects_symlinks_and_never_follows_a_symlinked_root() {
     let sandbox = Sandbox::new("lnk-safe-add");
     let external = sandbox.root.join("external");
     fs::create_dir_all(&external).unwrap();
     fs::write(external.join("secret"), "data\n").unwrap();
-    common::symlink(&external, sandbox.home_path("linked-dir"));
+    common::symlink_dir(&external, sandbox.home_path("linked-dir"));
     let target = sandbox.write("real", "data\n");
-    common::symlink("real", sandbox.home_path("linked-file"));
+    common::symlink_file("real", sandbox.home_path("linked-file"));
 
     for args in [
         vec!["add", "linked-file"],
@@ -200,13 +202,12 @@ fn rejects_symlinks_and_never_follows_a_symlinked_root() {
     assert_eq!(sandbox.index(".lnk"), "");
 }
 
-#[cfg(unix)]
 #[test]
 fn recursive_add_skips_symlinks() {
     let sandbox = Sandbox::new("lnk-safe-add");
     sandbox.write("dir/real", "data\n");
-    common::symlink("real", sandbox.home_path("dir/relative"));
-    common::symlink("missing", sandbox.home_path("dir/broken"));
+    common::symlink_file("real", sandbox.home_path("dir/relative"));
+    common::symlink_file("missing", sandbox.home_path("dir/broken"));
 
     sandbox.ok(&["add", "--recursive", "dir"]);
 
@@ -224,7 +225,6 @@ fn reports_a_missing_file_plainly() {
     assert!(text.contains("file or directory not found"), "{text}");
 }
 
-#[cfg(unix)]
 #[test]
 fn failed_add_leaves_nothing_staged() {
     for seed_commit in [false, true] {
@@ -242,5 +242,165 @@ fn failed_add_leaves_nothing_staged() {
         let staged = common::git_stdout(&sandbox.repo, &["diff", "--cached", "--name-only"]);
         assert_eq!(staged, "", "seed_commit={seed_commit}");
         assert_eq!(sandbox.status(), "", "seed_commit={seed_commit}");
+    }
+}
+
+#[test]
+fn rejects_overlap_through_a_symlinked_parent() {
+    let sandbox = Sandbox::new("lnk-safe-add");
+    let file = sandbox.write("cloud/vim/vimrc", "data\n");
+    common::symlink_dir(sandbox.home_path("cloud/vim"), sandbox.home_path(".vim"));
+
+    for args in [
+        &["add", "cloud", ".vim/vimrc"][..],
+        &["add", ".vim/vimrc", "cloud"],
+        &["add", "--dry-run", "cloud", ".vim/vimrc"],
+        &["add", "--dry-run", ".vim/vimrc", "cloud"],
+    ] {
+        let text = sandbox.fail(args);
+        assert!(text.contains("overlap"), "{args:?}: {text}");
+        assert_regular_file(&file, "data\n");
+        assert_eq!(sandbox.index(".lnk"), "");
+    }
+
+    // In separate commands, the second one finds the managed file.
+    sandbox.ok(&["add", ".vim/vimrc"]);
+    let text = sandbox.fail(&["add", "cloud"]);
+    assert!(text.contains("already managed"), "{text}");
+    assert!(!is_symlink(&sandbox.home_path("cloud")));
+    assert_eq!(sandbox.index(".lnk"), ".vim/vimrc\n");
+}
+
+#[test]
+fn rejects_a_case_variant_of_a_directory_with_managed_files() {
+    let sandbox = Sandbox::new("lnk-safe-add");
+    sandbox.write(".config/App/file", "data\n");
+    if !sandbox.home_path(".config/app").exists() {
+        return;
+    }
+    sandbox.ok(&["add", ".config/App/file"]);
+
+    let text = sandbox.fail(&["add", "--host", "work", ".config/app"]);
+
+    assert!(text.contains("already managed"), "{text}");
+    assert!(!is_symlink(&sandbox.home_path(".config/App")));
+    assert_eq!(sandbox.index(".lnk.work"), "");
+}
+
+#[test]
+fn rejects_files_that_a_symlinked_parent_takes_out_of_home() {
+    let sandbox = Sandbox::new("lnk-safe-add");
+    let external = sandbox.root.join("external");
+    let secret = common::write_file(&external, "secret", "data\n");
+    let nested = common::write_file(&external, "sub/file", "data\n");
+    common::symlink_dir(&external, sandbox.home_path("linked-dir"));
+
+    for args in [
+        &["add", "linked-dir/secret"][..],
+        &["add", "linked-dir/sub"],
+        &["add", "-r", "linked-dir/sub"],
+        &["add", "--dry-run", "linked-dir/secret"],
+    ] {
+        let text = sandbox.fail(args);
+        assert!(text.contains("inside your home"), "{args:?}: {text}");
+        assert_regular_file(&secret, "data\n");
+        assert_regular_file(&nested, "data\n");
+        assert_eq!(sandbox.index(".lnk"), "");
+    }
+}
+
+#[test]
+fn an_empty_path_is_not_the_current_directory() {
+    let sandbox = Sandbox::new("lnk-safe-add");
+    let file = sandbox.write("sub/file", "data\n");
+    sandbox.write("managed/file", "data\n");
+    sandbox.ok(&["add", "managed"]);
+
+    for (dir, args) in [
+        ("sub", &["add", ""][..]),
+        ("sub", &["add", "-r", ""]),
+        ("managed", &["rm", ""]),
+        ("managed", &["rm", "--force", ""]),
+    ] {
+        let dir = sandbox.home_path(dir);
+        let output = sandbox
+            .command(args)
+            .current_dir(&dir)
+            .env("PWD", &dir)
+            .output()
+            .unwrap();
+        common::assert_failure(&output);
+        let text = common::combined_output(&output);
+        assert!(text.contains("a value is required"), "{args:?}: {text}");
+    }
+    assert_regular_file(&file, "data\n");
+    assert_eq!(sandbox.index(".lnk"), "managed\n");
+    assert!(sandbox.repo.join("managed/file").exists());
+}
+
+#[test]
+fn rejects_directories_without_any_file() {
+    let sandbox = Sandbox::new("lnk-safe-add");
+    fs::create_dir_all(sandbox.home_path("empty/nested")).unwrap();
+
+    let text = sandbox.fail(&["add", "empty"]);
+    assert!(text.contains("cannot manage an empty directory"), "{text}");
+    let text = sandbox.fail(&["add", "--recursive", "empty"]);
+    assert!(text.contains("no files found to add"), "{text}");
+    assert!(sandbox.home_path("empty/nested").is_dir());
+    assert_eq!(sandbox.index(".lnk"), "");
+
+    sandbox.write("empty/nested/file", "data\n");
+    sandbox.ok(&["add", "empty"]);
+}
+
+#[test]
+fn rejects_a_file_that_is_already_managed() {
+    let sandbox = Sandbox::new("lnk-safe-add");
+    let file = sandbox.write(".vimrc", "data\n");
+    sandbox.ok(&["add", ".vimrc"]);
+
+    let text = sandbox.fail(&["add", ".vimrc"]);
+
+    assert!(text.contains("already managed"), "{text}");
+    assert!(is_symlink(&file));
+    assert_eq!(sandbox.index(".lnk"), ".vimrc\n");
+    assert_eq!(common::commit_count(&sandbox.repo), 1);
+}
+
+#[test]
+fn never_overwrites_an_untracked_file_in_storage() {
+    let sandbox = Sandbox::new("lnk-safe-add");
+    let file = sandbox.write(".vimrc", "mine\n");
+    fs::write(sandbox.repo.join(".vimrc"), "stored\n").unwrap();
+
+    let text = sandbox.fail(&["add", ".vimrc"]);
+
+    assert!(text.contains("storage path already exists"), "{text}");
+    assert_regular_file(&file, "mine\n");
+    assert_regular_file(&sandbox.repo.join(".vimrc"), "stored\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_move_undoes_the_files_before_it() {
+    let sandbox = Sandbox::new("lnk-safe-add");
+    let first = sandbox.write(".config/app/first", "one\n");
+    let second = sandbox.write("locked/second", "two\n");
+    common::set_mode(&sandbox.home_path("locked"), 0o555);
+
+    let output = sandbox.lnk(&["add", ".config/app/first", "locked/second"]);
+    common::set_mode(&sandbox.home_path("locked"), 0o755);
+
+    common::assert_failure(&output);
+    let text = common::combined_output(&output);
+    assert!(text.contains("failed to move"), "{text}");
+    assert!(!text.contains("rollback incomplete"), "{text}");
+    assert_regular_file(&first, "one\n");
+    assert_regular_file(&second, "two\n");
+    assert_eq!(sandbox.index(".lnk"), "");
+    assert_eq!(sandbox.status(), "");
+    for left in [".config", "locked"] {
+        assert!(!sandbox.repo.join(left).exists(), "{left} left in storage");
     }
 }

@@ -8,7 +8,7 @@ use std::{
 use super::{Git, TimeoutKind, command};
 use crate::{
     error::{LnkError, Result},
-    fs::{RepoRelation, discard, normalize_absolute, repo_relation, unique_sibling},
+    fs::{RepoRelation, canonicalize, discard, normalize_absolute, repo_relation, unique_sibling},
     paths::home_dir_opt,
 };
 
@@ -23,9 +23,11 @@ impl Git {
     /// A relative `url` resolves against the current directory of the caller.
     pub fn clone_repo(&self, url: &str) -> Result<CloneOutcome> {
         let destination = normalize_absolute(&self.repo_path);
-        if home_dir_opt()
-            .is_some_and(|home| repo_relation(&home, &destination) == RepoRelation::Inside)
-        {
+        // A symlinked home has two locations, and replacing either one loses data.
+        let holds_home = |home: &Path| repo_relation(home, &destination) == RepoRelation::Inside;
+        if home_dir_opt().is_some_and(|home| {
+            holds_home(&home) || canonicalize(&home).is_ok_and(|real| holds_home(&real))
+        }) {
             return Err(LnkError::git(
                 "refusing to replace a directory that contains your home directory",
             )

@@ -38,7 +38,8 @@ Conventions and invariants that are enforced by code or test, not aspirational s
 
 ## Data safety
 
-- `add` and `rm` only accept paths inside the home directory. Anything else is a filesystem error.
+- `add` and `rm` only accept paths inside the home directory, with symlinked parents resolved. Anything else is a filesystem error.
+- No command follows a symlink inside the repository to reach a stored file. `pull` and `doctor` do not write through a symlink that leaves the home directory.
 - Nothing is deleted before its replacement exists: clone goes to a temporary sibling first, and a cross-filesystem move copies before it removes.
 - `rm --force`, `pull` and `doctor` never remove or overwrite the lnk repository or a parent of it.
 
@@ -51,6 +52,8 @@ Conventions and invariants that are enforced by code or test, not aspirational s
 ## Git invocation
 
 - All git operations go through `git::Git`, which runs system `git` with a timeout: 30s for local operations, 5m for clone/push/pull.
+- Git runs without inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and similar variables, so it always works on the lnk repository.
+- When a process started by a hook keeps git's output open, lnk stops reading at the timeout and uses git's exit status.
 - Git runs with `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0` and no stdin, so it fails instead of asking for input.
 - Paths given to `git add`, `rm` and `reset` are literal (`--literal-pathspecs`).
 - Remote operations use `origin`, or the first remote when there is no `origin`.

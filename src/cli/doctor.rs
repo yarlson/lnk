@@ -6,7 +6,7 @@ use super::render;
 use crate::{
     config::CliSettings,
     doctor::{DoctorResult, DoctorService},
-    error::Result,
+    error::{LnkError, Result},
     output,
     paths::{HostScope, RepoPath},
 };
@@ -54,7 +54,17 @@ pub(super) fn execute(
     } else {
         write_fix_result(&mut writer, &scope, &result);
     }
-    super::output_result(&writer)
+    super::output_result(&writer)?;
+
+    if !dry_run && !result.unsafe_entries.is_empty() {
+        return Err(
+            LnkError::filesystem("some entries could not be repaired safely").with_suggestion(
+                "each entry must stay clear of the lnk repository's own files, and no symlink \
+                 on its path may lead out of the repository or your home directory",
+            ),
+        );
+    }
+    Ok(())
 }
 
 fn write_preview<W: Write>(
@@ -83,9 +93,11 @@ fn write_preview<W: Write>(
         write_section(writer, &title, "🗑️", &result.invalid_entries);
     }
     write_unsafe_entries(writer, result);
-    writer.write_str("\n").writeln(output::info(
-        "Run lnk doctor without --dry-run to repair issues",
-    ));
+    if !result.broken_symlinks.is_empty() || !result.invalid_entries.is_empty() {
+        writer.write_str("\n").writeln(output::info(
+            "Run lnk doctor without --dry-run to repair issues",
+        ));
+    }
 }
 
 fn write_fix_result<W: Write>(
@@ -96,6 +108,8 @@ fn write_fix_result<W: Write>(
     let repaired = result.broken_symlinks.len() + result.invalid_entries.len();
     let heading = if result.has_issues() && repaired == 0 {
         "Doctor could not repair the repository"
+    } else if !result.unsafe_entries.is_empty() {
+        "Doctor partially repaired repository health"
     } else {
         "Doctor repaired repository health"
     };
@@ -145,7 +159,7 @@ fn write_unsafe_entries<W: Write>(writer: &mut output::Writer<W>, result: &Docto
     if !result.unsafe_entries.is_empty() {
         write_section(
             writer,
-            "Refused to repair entries that overlap the lnk repository:",
+            "Refused to repair entries with unsafe paths:",
             "⚠️",
             &result.unsafe_entries,
         );

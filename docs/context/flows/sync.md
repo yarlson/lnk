@@ -16,13 +16,15 @@ All sync operations require the repo path to be a Git repository; otherwise they
 
 ## Diff (`lnk diff`)
 
-`SyncService::diff(color)` runs `git diff HEAD --color=never|always` (or `git diff --cached` before the first commit) so both staged and unstaged tracked changes appear, and returns raw bytes which the CLI writes unchanged so that non-UTF-8 content survives. `--quiet` leaves only the exit code. An empty diff prints "No uncommitted changes".
+`SyncService::diff(color)` runs `git diff HEAD --color=never|always` (or `git diff --cached` before the first commit) so both staged and unstaged changes of tracked files appear. Untracked files do not appear. It returns raw bytes which the CLI writes unchanged so that non-UTF-8 content survives. `--quiet` leaves only the exit code. An empty diff prints "No uncommitted changes".
 
 ## Push (`lnk push [message]`)
 
-1. Refuse if there are unmerged entries or `MERGE_HEAD` exists, so that conflict markers are never committed by `add -A`.
-2. If the working tree is dirty, `git add -A` then `git commit -m <message>`. The default message is `lnk: sync configuration files`.
-3. `git push -u <remote> HEAD` (5-minute timeout).
+1. Refuse during a rebase, cherry-pick or revert, because the commit would land inside it. A rebase is detected by its state directories, not by `REBASE_HEAD`, which git keeps after a finished rebase.
+2. Refuse if there are unmerged entries or `MERGE_HEAD` exists, so that conflict markers are never committed by `add -A`.
+3. Refuse if there is no remote, before anything is committed.
+4. If the working tree is dirty, `git add -A` then `git commit -m <message>`. The default message is `lnk: sync configuration files`.
+5. `git push -u <remote> HEAD` (5-minute timeout).
 
 The CLI prints the commit line only when a commit was made.
 
@@ -31,12 +33,12 @@ The CLI prints the commit line only when a commit was made.
 1. `git pull` when the branch has an upstream, else `git pull <remote> <branch>` (5-minute timeout). Git's conflict output is part of the error.
 2. `SyncService::restore_symlinks` walks the index for the active scope (common or host) and ensures `~/<relative_path>` is a symlink to the stored file, returning `RestoreInfo { restored, backed_up, missing, refused }`:
    - Record entries whose stored file doesn't exist in `missing`. Other access errors stop the command.
-   - Record entries whose home path is the lnk repository or a parent of it in `refused`.
+   - Record unsafe entries in `refused` (see [doctor](doctor.md#unsafe-entries)), together with entries that escape storage. The other entries are still restored.
    - Skip entries whose symlink already resolves to the expected target (`FileSystem::symlink_status` compares absolute paths after resolving relative targets against the link's directory).
    - Create the symlink's parent directory.
    - If `~/<relative_path>` exists and is a regular file or directory, rename it to `<path>.lnk-backup` (preserve user data, append relative path to `backed_up` list). If the backup path already exists, stop instead of overwriting it.
    - If it exists and is a stale symlink, remove it.
-   - `FileSystem::create_relative_symlink(repo_item, symlink_path)` — relative symlink, append relative path to `restored` list.
+   - `FileSystem::create_relative_symlink(repo_item, symlink_path)` — relative symlink, append relative path to `restored` list. If this fails, the renamed file or the stale symlink is put back.
 
 The CLI separates outcomes: if `restored` is non-empty, display the list of restored symlinks and any backup notice (files renamed to .lnk-backup), else display `All symlinks already in place` when nothing is missing or refused. Missing and refused entries are shown as warnings. When `--host` is set, the host name is included in messaging.
 

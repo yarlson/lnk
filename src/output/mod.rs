@@ -232,7 +232,9 @@ pub fn render_error<W: Write>(writer: &mut Writer<W>, err: &LnkError) {
 
 #[cfg(test)]
 mod tests {
-    use super::{COLOR_RED, OutputStyle, Writer, colored, error_message, info, render_error};
+    use super::{
+        COLOR_RED, OutputStyle, Writer, colored, error_message, info, render_error, success,
+    };
     use crate::error::{ErrorKind, LnkError};
 
     #[test]
@@ -247,9 +249,12 @@ mod tests {
             false,
         );
 
-        writer.write(error_message("failed"));
+        writer.write(success("ok")).write(colored("red", COLOR_RED));
 
-        assert_eq!(String::from_utf8(buf).unwrap(), "❌ failed");
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "✅ \x1b[1m\x1b[1;32mok\x1b[0m\x1b[31mred\x1b[0m"
+        );
     }
 
     #[test]

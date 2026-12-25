@@ -5,11 +5,11 @@
 - `Cargo.toml` builds the released Rust binary named `lnk`; `make build` produces `target/release/lnk`.
 - `make check` runs `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, and `cargo build --release`.
 - `make` passes `LNK_VERSION` from `git describe` to the release build unless it is already set, and `make install` honors `CARGO_TARGET_DIR`.
-- `make goreleaser-snapshot` runs the local release snapshot gate and writes archives/checksums under `dist/`.
+- `make goreleaser-snapshot` runs the local release snapshot gate and writes archives/checksums under `dist/`. `make goreleaser-check` accepts a valid configuration with deprecated options (`brews`) and prints a warning.
 
 ## Install paths
 
-- One-shot install script: `install.sh` (also published via `curl | bash` from the GitHub raw URL). It verifies the SHA-256 from `checksums.txt` when a tool is available, installs to `INSTALL_DIR`, and runs `--version` before it reports success.
+- One-shot install script: `install.sh` (also published via `curl | bash` from the GitHub raw URL). It verifies the SHA-256 from `checksums.txt`, and stops if that file or its entry is missing. It skips this check only when the machine has no hash tool. It installs to `INSTALL_DIR`, and runs `--version` before it reports success.
 - Homebrew formula published to a tap by GoReleaser.
 - Pre-built binaries on GitHub Releases (one per OS/arch).
 - `cargo install --locked --git https://github.com/yarlson/lnk lnk` for a from-source install.

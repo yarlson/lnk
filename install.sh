@@ -93,7 +93,7 @@ get_version() {
     fi
 }
 
-# Compare the archive with the release checksums, when the tools allow it
+# Compare the archive with the release checksums; only a missing hash tool skips this
 verify_checksum() {
     local filename="$1" checksums_url="$2" expected actual
 
@@ -107,14 +107,17 @@ verify_checksum() {
     fi
 
     if ! curl -fsSL "$checksums_url" -o "$tmp_dir/checksums.txt"; then
-        echo -e "${YELLOW}⚠ Could not download checksums.txt, skipping checksum verification${NC}" >&2
-        return 0
+        echo -e "${RED}Error: Could not download checksums.txt, so ${filename} cannot be verified${NC}" >&2
+        exit 1
     fi
 
-    expected=$(awk -v name="$filename" '$2 == name {print $1}' "$tmp_dir/checksums.txt")
+    # Accept CRLF line endings and the "*" that marks binary mode
+    expected=$(awk -v name="$filename" \
+        '{sub(/\r$/, "", $2); sub(/^\*/, "", $2)} $2 == name {print $1; exit}' \
+        "$tmp_dir/checksums.txt")
     if [ -z "$expected" ]; then
-        echo -e "${YELLOW}⚠ checksums.txt has no entry for ${filename}, skipping checksum verification${NC}" >&2
-        return 0
+        echo -e "${RED}Error: checksums.txt has no entry for ${filename}${NC}" >&2
+        exit 1
     fi
 
     if [ "$actual" != "$expected" ]; then

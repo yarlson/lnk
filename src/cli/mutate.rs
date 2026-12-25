@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command, builder::NonEmptyStringValueParser};
 
 use super::render;
 use crate::{
@@ -11,10 +11,7 @@ use crate::{
     error::{LnkError, Result},
     mutate::{AddInfo, AddMode, MutationService},
     output,
-    paths::{
-        HostScope, ManagedPathContext, RepoPath, display_source_path, home_dir, home_dir_opt,
-        logical_current_dir,
-    },
+    paths::{HostScope, ManagedPathContext, RepoPath, display_source_path, home_dir, home_dir_opt},
 };
 
 const DISPLAY_LIMIT: usize = 5;
@@ -53,6 +50,7 @@ pub(super) fn add_command() -> Command {
                 .value_name("file")
                 .num_args(1..)
                 .required(true)
+                .value_parser(NonEmptyStringValueParser::new())
                 .help("files or directories to add"),
         )
 }
@@ -82,6 +80,7 @@ pub(super) fn rm_command() -> Command {
                 .value_name("file")
                 .num_args(1)
                 .required(true)
+                .value_parser(NonEmptyStringValueParser::new())
                 .help("file to remove"),
         )
 }
@@ -136,7 +135,13 @@ pub(super) fn execute_add(
         writer.write_str(CLEAR_LINE).flush();
     }
 
-    write_add_result(&mut writer, &context(repo_path, scope)?, mode, &result?)?;
+    let info = result?;
+    write_add_result(
+        &mut writer,
+        &display_context(repo_path, scope)?,
+        mode,
+        &info,
+    )?;
     super::output_result(&writer)
 }
 
@@ -152,12 +157,11 @@ pub(super) fn execute_rm(
         .ok_or_else(|| LnkError::filesystem("file is required"))?;
     let service = MutationService::new(repo_path.clone(), scope.clone());
     let mut writer = output::Writer::new(std::io::stdout(), style, settings.quiet);
-    let context = context(repo_path, scope)?;
-    let source = context.absolute_path(file);
-    let base = base_name(&source);
 
     if matches.get_flag("force") {
         let info = service.remove_force(file)?;
+        let context = display_context(repo_path, scope)?;
+        let base = base_name(&info.source);
         writer
             .writeln(
                 output::bold(format!(
@@ -181,6 +185,8 @@ pub(super) fn execute_rm(
         }
     } else {
         let info = service.remove(file)?;
+        let context = display_context(repo_path, scope)?;
+        let base = base_name(&info.source);
         writer
             .writeln(
                 output::bold(format!(
@@ -191,12 +197,12 @@ pub(super) fn execute_rm(
             )
             .write_str("   ")
             .write(
-                output::Message::new(context.display_storage_path_for(&source)?.to_string())
+                output::Message::new(context.display_storage_path_for(&info.source)?.to_string())
                     .emoji("↩️"),
             )
             .write_str(" → ")
             .writeln(output::colored(
-                display_source_path(&source, Some(&context.home_dir)).to_string(),
+                display_source_path(&info.source, Some(&context.home_dir)).to_string(),
                 output::COLOR_CYAN,
             ))
             .write_str("   ")
@@ -277,11 +283,13 @@ fn base_name(path: &Path) -> String {
         .into_owned()
 }
 
-fn context(repo_path: RepoPath, host_scope: HostScope) -> Result<ManagedPathContext> {
+/// For absolute paths only: a finished change must not fail on the current directory.
+fn display_context(repo_path: RepoPath, host_scope: HostScope) -> Result<ManagedPathContext> {
+    let home_dir = home_dir()?;
     Ok(ManagedPathContext {
         repo_path,
         host_scope,
-        home_dir: home_dir()?,
-        current_dir: logical_current_dir()?,
+        current_dir: home_dir.clone(),
+        home_dir,
     })
 }

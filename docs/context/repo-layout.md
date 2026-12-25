@@ -47,7 +47,7 @@ The index file is staged as `.lnk` or `.lnk.<host>`.
 
 ## Hostname discovery
 
-- lnk does not discover the hostname. `--host` is an opaque user-supplied host label; it must not be empty or contain path separators. Users typically run `lnk pull --host $(hostname)` after `lnk pull` on a fresh machine.
+- lnk does not discover the hostname. `--host` is an opaque user-supplied host label; it must not be empty, contain path separators, `:` or control characters, or end like an editor swap or backup file (`.swp`, `~`). Users typically run `lnk pull --host $(hostname)` after `lnk pull` on a fresh machine.
 - `tracker::host_configs` enumerates hosts from the `.lnk.*` files at the repo root, skipping directories and editor swap or backup files (used by `lnk list --all` and `lnk init -r`).
 
 ## Reserved names

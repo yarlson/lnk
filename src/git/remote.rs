@@ -25,7 +25,7 @@ impl Git {
             );
         }
 
-        self.run_git(TimeoutKind::Short, &["remote", "add", name, url])?;
+        self.run_git(TimeoutKind::Short, &["remote", "add", "--", name, url])?;
         Ok(())
     }
 
@@ -86,9 +86,12 @@ impl Git {
         })
     }
 
-    pub fn push(&self) -> Result<()> {
-        let remote = self.required_remote("failed to push changes to remote repository")?;
-        self.run_git(TimeoutKind::Long, &["push", "-u", &remote, "HEAD"])?;
+    pub fn push_remote(&self) -> Result<String> {
+        self.required_remote("failed to push changes to remote repository")
+    }
+
+    pub fn push(&self, remote: &str) -> Result<()> {
+        self.run_git(TimeoutKind::Long, &["push", "-u", remote, "HEAD"])?;
         Ok(())
     }
 
@@ -129,7 +132,7 @@ impl Git {
     }
 
     fn remote_url(&self, name: &str) -> Result<Option<String>> {
-        let output = self.run_git_raw(TimeoutKind::Short, &["remote", "get-url", name])?;
+        let output = self.run_git_raw(TimeoutKind::Short, &["remote", "get-url", "--", name])?;
         Ok(output
             .status
             .success()

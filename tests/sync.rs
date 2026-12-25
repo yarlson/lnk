@@ -3,7 +3,7 @@ mod common;
 use std::{fs, path::Path};
 
 use common::{
-    TestDir, assert_failure, assert_success, combined_output, git, git_stdout, run_lnk,
+    Sandbox, TestDir, assert_failure, assert_success, combined_output, git, git_stdout, run_lnk,
     run_lnk_with_home, seed_repo,
 };
 
@@ -190,7 +190,7 @@ fn pull_restores_symlinks_backs_up_real_files_and_replaces_stale_symlinks() {
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join(".vimrc"), "user vim\n").unwrap();
     fs::write(root.join("old-target"), "old\n").unwrap();
-    make_symlink(root.join("old-target"), home.join(".bashrc"));
+    common::symlink_file(root.join("old-target"), home.join(".bashrc"));
 
     assert_success(&run_lnk_with_home(
         &repo,
@@ -354,12 +354,79 @@ fn configure_git(repo: &Path) {
     git(repo, &["config", "user.email", "lnk@test.invalid"]);
 }
 
-#[cfg(unix)]
-fn make_symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) {
-    std::os::unix::fs::symlink(target, link).unwrap();
+/// Tracks `entries` in `index`, with one stored file each, and pushes them.
+fn sandbox_with_remote(tracked: &[(&str, &str, &[&str])]) -> Sandbox {
+    let sandbox = Sandbox::new("lnk-sync");
+    for (index, storage, entries) in tracked {
+        for entry in *entries {
+            common::write_file(&sandbox.repo.join(storage), entry, "stored\n");
+        }
+        fs::write(sandbox.repo.join(index), entries.join("\n") + "\n").unwrap();
+    }
+    git(&sandbox.repo, &["add", "-A"]);
+    git(&sandbox.repo, &["commit", "-m", "lnk: seed"]);
+    common::push_to_new_remote(&sandbox.root, &sandbox.repo);
+    sandbox
 }
 
-#[cfg(windows)]
-fn make_symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) {
-    std::os::windows::fs::symlink_file(target, link).unwrap();
+#[test]
+fn pull_and_doctor_do_not_write_outside_home_but_restore_the_rest() {
+    let sandbox = sandbox_with_remote(&[(".lnk", ".", &["out/file", ".vimrc"])]);
+    let external = sandbox.root.join("external");
+    let precious = common::write_file(&external, "file", "precious\n");
+    common::symlink_dir(&external, sandbox.home_path("out"));
+
+    let text = sandbox.ok(&["--no-emoji", "pull"]);
+    assert!(text.contains("Refused to restore"), "{text}");
+    assert!(text.contains("Restored 1 symlink"), "{text}");
+    sandbox.fail(&["doctor"]);
+
+    assert!(common::is_symlink(&sandbox.home_path(".vimrc")));
+    common::assert_regular_file(&precious, "precious\n");
+    assert_eq!(fs::read_dir(&external).unwrap().count(), 1);
+}
+
+#[test]
+fn pull_and_doctor_do_not_write_through_a_link_from_the_repository() {
+    let sandbox = sandbox_with_remote(&[
+        (".lnk", ".", &[".vimrc"]),
+        (".lnk.work", "work.lnk", &["trick/config"]),
+    ]);
+    // Both files are inside home, so only the way to them is wrong.
+    let precious = sandbox.write(".ssh/config", "precious\n");
+    common::symlink_dir(sandbox.home_path(".ssh"), sandbox.repo.join("trick"));
+    common::symlink_dir(sandbox.repo.join("trick"), sandbox.home_path("trick"));
+
+    let text = sandbox.ok(&["--no-emoji", "pull", "--host", "work"]);
+    assert!(text.contains("Refused to restore"), "{text}");
+    sandbox.fail(&["doctor", "--host", "work"]);
+
+    common::assert_regular_file(&precious, "precious\n");
+    assert!(!sandbox.home_path(".ssh/config.lnk-backup").exists());
+}
+
+#[test]
+fn pull_and_doctor_do_not_link_to_files_outside_storage() {
+    let sandbox = sandbox_with_remote(&[(".lnk", ".", &[".vimrc"])]);
+    common::write_file(&sandbox.root.join("external"), "file", "outside\n");
+    common::symlink_dir(sandbox.root.join("external"), sandbox.repo.join("out"));
+    common::symlink_dir(".git", sandbox.repo.join("meta"));
+    fs::write(
+        sandbox.repo.join(".lnk"),
+        "../escape\n.vimrc\nmeta/config\nout/file\n",
+    )
+    .unwrap();
+
+    let text = sandbox.ok(&["--no-emoji", "pull"]);
+    for refused in ["../escape", "meta/config", "out/file"] {
+        assert!(text.contains(&format!("      {refused}\n")), "{text}");
+    }
+    // One bad entry does not stop the others.
+    assert!(common::is_symlink(&sandbox.home_path(".vimrc")));
+
+    sandbox.fail(&["doctor"]);
+    assert_eq!(sandbox.index(".lnk"), ".vimrc\nmeta/config\nout/file\n");
+    for path in ["meta", "out"] {
+        assert!(!sandbox.home_path(path).exists(), "{path}");
+    }
 }

@@ -5,7 +5,11 @@ use std::{
 
 use crate::{
     error::{LnkError, Result},
-    fs::{canonicalize, identity, normalize_absolute, normalize_lexical, physical_location},
+    fs::{
+        canonicalize, identity, is_physically_inside, is_symlink, normalize_absolute,
+        normalize_lexical, physical_location,
+    },
+    tracker::EDITOR_SWAP_SUFFIXES,
 };
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -99,12 +103,34 @@ impl HostName {
                 "hostname must not contain path separators",
             ));
         }
+        if trimmed.contains(':') || value.contains(char::is_control) {
+            return Err(LnkError::environment(
+                "hostname must not contain ':' or control characters",
+            ));
+        }
+        let index = format!(".lnk.{trimmed}");
+        if EDITOR_SWAP_SUFFIXES
+            .iter()
+            .any(|suffix| index.ends_with(suffix))
+        {
+            return Err(LnkError::environment(
+                "hostname must not end like an editor swap or backup file",
+            ));
+        }
+        if !is_single_name(&index) || !is_single_name(&format!("{trimmed}.lnk")) {
+            return Err(LnkError::environment("hostname is not a valid file name"));
+        }
         Ok(Self(trimmed.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+fn is_single_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -164,11 +190,57 @@ impl ManagedPathContext {
 
     /// The path below the home directory; anything else cannot be managed.
     pub fn relative_path_for(&self, original_path: impl AsRef<Path>) -> Result<PathBuf> {
-        relative_from_home(&self.absolute_path(original_path), &self.home_dir)
+        let path = self.absolute_path(original_path)?;
+        let relative = relative_from_home(&path, &self.home_dir)?;
+        // A symlinked parent may lead out of the home directory despite the spelling.
+        if !is_physically_inside(&path, &self.home_dir) {
+            return Err(outside_home(&path));
+        }
+        Ok(relative)
     }
 
-    pub fn absolute_path(&self, path: impl AsRef<Path>) -> PathBuf {
-        normalize_lexical(&self.current_dir.join(path))
+    /// The name below the home directory, even if a symlinked parent leads out of it.
+    pub(crate) fn relative_name_for(&self, original_path: impl AsRef<Path>) -> Result<PathBuf> {
+        relative_from_home(&self.absolute_path(original_path)?, &self.home_dir)
+    }
+
+    /// The path that the operating system would open for `path`. Names are kept
+    /// as given, except that `..` after a symlink leaves the link's target.
+    pub fn absolute_path(&self, path: impl AsRef<Path>) -> Result<PathBuf> {
+        let path = path.as_ref();
+        if path.as_os_str().is_empty() {
+            return Err(LnkError::filesystem("path is empty"));
+        }
+
+        let mut absolute = PathBuf::new();
+        let mut resolved = false;
+        for component in self.current_dir.join(path).components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if is_symlink(&absolute) {
+                        absolute = canonicalize(&absolute).map_err(|err| {
+                            LnkError::filesystem(format!("failed to resolve directory: {err}"))
+                                .with_path(&absolute)
+                        })?;
+                        resolved = true;
+                    }
+                    absolute.pop();
+                }
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                    absolute.push(component);
+                }
+            }
+        }
+
+        // Resolving a link may have replaced the configured spelling of the home directory.
+        if resolved
+            && let Ok(real_home) = canonicalize(&self.home_dir)
+            && let Ok(inside) = absolute.strip_prefix(real_home)
+        {
+            return Ok(self.home_dir.join(inside));
+        }
+        Ok(absolute)
     }
 }
 
@@ -202,19 +274,20 @@ pub fn logical_current_dir() -> Result<PathBuf> {
     Ok(logical.unwrap_or(physical))
 }
 
+fn outside_home(path: &Path) -> LnkError {
+    LnkError::filesystem("lnk only manages files inside your home directory").with_path(path)
+}
+
 fn relative_from_home(path: &Path, home_dir: &Path) -> Result<PathBuf> {
-    let outside_home = || {
-        LnkError::filesystem("lnk only manages files inside your home directory").with_path(path)
-    };
     let home_dir = normalize_lexical(home_dir);
     let relative = match path.strip_prefix(&home_dir) {
         Ok(relative) => relative.to_path_buf(),
         // One side may name the home directory through a symlink.
         Err(_) => {
-            let real_home = canonicalize(&home_dir).map_err(|_| outside_home())?;
+            let real_home = canonicalize(&home_dir).map_err(|_| outside_home(path))?;
             physical_location(path)
                 .strip_prefix(&real_home)
-                .map_err(|_| outside_home())?
+                .map_err(|_| outside_home(path))?
                 .to_path_buf()
         }
     };
@@ -320,6 +393,19 @@ mod tests {
     }
 
     #[test]
+    fn hostname_rejects_names_that_cannot_name_an_index_and_a_directory() {
+        for name in [
+            "D:evil", "work~", "work.swp", "work.swo", "work.swn", "work.swx", "swp", "wo\0rk",
+            "wo\nrk", "wo\rrk", "work\n", "wo\x1brk",
+        ] {
+            assert!(HostName::new(name).is_err(), "{name:?}");
+        }
+        for name in ["work", "my-mac.local", "WorkMac", "büro", "swpfile"] {
+            assert_eq!(HostName::new(name).unwrap().as_str(), name);
+        }
+    }
+
+    #[test]
     fn common_storage_path_is_repo_root() {
         let repo = RepoPath(PathBuf::from("/repo"));
 
@@ -387,6 +473,10 @@ mod tests {
         for path in ["/opt/app/config", "config", "/home/alice"] {
             assert!(context.relative_path_for(path).is_err(), "{path}");
         }
+        assert_eq!(
+            context.absolute_path("").unwrap_err().message(),
+            "path is empty"
+        );
     }
 
     #[test]

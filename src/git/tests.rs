@@ -208,3 +208,46 @@ fn timeout_error_mapping_is_injectable() {
 
     assert_eq!(err.kind(), &ErrorKind::GitTimeout);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_finished_command_is_not_held_up_by_a_background_process() {
+    let repo = TestDir::new("lnk-git");
+    init_repo(repo.path());
+    let timeouts = GitTimeouts {
+        short: Duration::from_secs(1),
+        long: Duration::from_secs(1),
+    };
+    let started = std::time::Instant::now();
+
+    let output = command::run_git_raw(
+        repo.path(),
+        timeouts,
+        command::TimeoutKind::Short,
+        &["-c", "alias.leave=!echo done; sleep 8 &", "leave"],
+    )
+    .unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(output.stdout_text(), "done\n");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn remote_urls_that_start_with_a_dash_are_not_options() {
+    let repo = TestDir::new("lnk-git");
+    let git = init_repo(repo.path());
+
+    git.add_remote("origin", "-dotfiles").unwrap();
+
+    assert_eq!(git.remote_info().unwrap(), "-dotfiles");
+}
+
+#[test]
+fn an_index_file_does_not_make_an_unreadable_git_directory_a_repository() {
+    let repo = TestDir::new("lnk-git");
+    fs::create_dir(repo.join(".git")).unwrap();
+    fs::write(repo.join(".lnk"), ".bashrc\n").unwrap();
+
+    assert!(Git::new(repo.path()).is_lnk_repository().is_err());
+}

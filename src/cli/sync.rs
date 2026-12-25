@@ -182,7 +182,7 @@ fn write_problems<W: Write>(writer: &mut output::Writer<W>, info: &RestoreInfo) 
     }
     if !info.refused.is_empty() {
         writer.write_str("   ").writeln(output::warning(
-            "Refused to restore entries that overlap the lnk repository:",
+            "Refused to restore entries with unsafe paths:",
         ));
         render::items(writer, "      ", &info.refused, |item| {
             output::Message::new(item)

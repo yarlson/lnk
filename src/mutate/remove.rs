@@ -1,17 +1,12 @@
-use std::{
-    fs,
-    io::ErrorKind,
-    path::{Path, PathBuf},
-};
+use std::{fs, io::ErrorKind, path::PathBuf};
 
-use super::{ForceRemoveInfo, MutationService, RemoveInfo, Rollback, basename, relative_string};
+use super::{ForceRemoveInfo, MutationService, RemoveInfo, basename, relative_string};
 use crate::{
     error::{LnkError, Result},
-    fs::{
-        EntryKind, FileSystem, SymlinkSnapshot, SymlinkStatus, canonicalize, discard,
-        physical_location, storage_path_for_relative,
-    },
+    fs::{EntryKind, FileSystem, SymlinkSnapshot, SymlinkStatus, discard, physical_location},
     paths::HostScope,
+    rollback::Rollback,
+    tracker::is_layout_path,
 };
 
 /// A tracked entry and its two locations.
@@ -61,8 +56,11 @@ impl MutationService {
         };
         let put_back = || {
             let mut rollback = Rollback::default();
-            rollback.attempt(FileSystem::move_path(&item.source, &item.storage_path));
-            rollback.attempt(link.restore());
+            rollback.left_behind(moved.clone().leftover());
+            let returned = FileSystem::move_path(&item.source, &item.storage_path);
+            if rollback.attempt_move(returned) {
+                rollback.attempt(link.restore());
+            }
             rollback
         };
 
@@ -76,13 +74,15 @@ impl MutationService {
             return Err(rollback.finish(err));
         }
 
+        self.prune_storage(&item.storage_path);
         Ok(RemoveInfo {
+            source: item.source,
             leftover: moved.leftover(),
         })
     }
 
-    /// Drops the entry and the stored copy. Only a link into this scope's
-    /// storage is removed from the home directory.
+    /// Drops the entry and the stored copy. Only a link to that copy is
+    /// removed from the home directory.
     pub fn remove_force(&self, path: &str) -> Result<ForceRemoveInfo> {
         self.ensure_initialized()?;
         let item = self.tracked_item(path)?;
@@ -124,13 +124,19 @@ impl MutationService {
                 "tracking was removed, but the stored copy could not be deleted: {err}"
             ))
             .with_path(&item.storage_path)),
-            _ => Ok(ForceRemoveInfo { kept }),
+            _ => {
+                self.prune_storage(&item.storage_path);
+                Ok(ForceRemoveInfo {
+                    source: item.source,
+                    kept,
+                })
+            }
         }
     }
 
     fn tracked_item(&self, path: &str) -> Result<TrackedItem> {
         let ctx = self.path_context()?;
-        let source = ctx.absolute_path(path);
+        let source = ctx.absolute_path(path)?;
         let relative = relative_string(&ctx.relative_path_for(&source)?)?;
         if !self.tracker.managed_items()?.contains(&relative) {
             return Err(LnkError::not_managed(relative));
@@ -142,7 +148,7 @@ impl MutationService {
                     .with_suggestion("delete this line from the index file by hand"),
             );
         }
-        let storage_path = storage_path_for_relative(self.tracker.host_storage_path(), &relative)?;
+        let storage_path = self.tracker.confined_storage_path(&relative)?;
         Ok(TrackedItem {
             source,
             relative,
@@ -152,40 +158,14 @@ impl MutationService {
 
     /// Entries whose removal would delete git data, an index or host storage.
     fn is_repository_metadata(&self, relative: &str) -> bool {
-        let relative = relative.to_lowercase();
-        if relative.split('/').any(|name| name == ".git") {
-            return true;
-        }
-        if self.host_scope != HostScope::Common {
-            return false;
-        }
-        let root = relative.split('/').next().unwrap_or_default();
-        root == ".lnk"
-            || root.starts_with(".lnk.")
-            || root.strip_suffix(".lnk").is_some_and(|host| {
-                self.repo_path
-                    .as_path()
-                    .join(format!(".lnk.{host}"))
-                    .is_file()
-            })
+        relative
+            .split('/')
+            .any(|name| name.eq_ignore_ascii_case(".git"))
+            || (self.host_scope == HostScope::Common && is_layout_path(relative))
     }
 
-    /// Whether the link at the home path leads into this scope's storage.
     fn is_own_link(&self, item: &TrackedItem) -> Result<bool> {
-        let target = FileSystem::resolve_link(&item.source)?;
-        if target == physical_location(&item.storage_path) {
-            return Ok(true);
-        }
-        let root = self.tracker.host_storage_path();
-        let root = canonicalize(&root).unwrap_or(root);
-        Ok(target.strip_prefix(root).is_ok_and(|inside| {
-            let first = inside.components().next();
-            // Common storage is the repository root, which also holds host storage.
-            first.is_some_and(|first| {
-                let name = Path::new(&first).to_string_lossy().to_lowercase();
-                self.host_scope != HostScope::Common || (name != ".git" && !name.ends_with(".lnk"))
-            })
-        }))
+        Ok(FileSystem::resolve_link(&item.source)? == physical_location(&item.storage_path))
     }
 
     fn changed_paths(&self, relative: &str) -> [String; 2] {

@@ -19,7 +19,7 @@ mod render;
 mod status;
 mod sync;
 
-/// Short flags without a value; a cluster made only of these may hold `-q`.
+/// Short flags without a value. The rest of a cluster after any other flag is its value.
 const BOOLEAN_SHORT_FLAGS: &str = "qnrfavh";
 
 pub fn run() {
@@ -67,17 +67,36 @@ fn exit_with_parse_error(err: clap::Error, args: &[OsString]) -> ! {
 
 /// Reads `--quiet` from arguments that clap could not parse.
 fn quiet_requested(args: &[OsString]) -> bool {
-    args.iter()
+    let args = args
+        .iter()
         .map_while(|arg| (arg != "--").then(|| arg.to_str().unwrap_or_default()))
-        .any(|arg| {
-            arg == "--quiet"
-                || arg.strip_prefix('-').is_some_and(|cluster| {
-                    cluster.contains('q')
-                        && cluster
-                            .chars()
-                            .all(|flag| BOOLEAN_SHORT_FLAGS.contains(flag))
-                })
-        })
+        .collect::<Vec<_>>();
+    // `-r` means `--recursive` for `add`, but takes the URL for `init`.
+    let r_takes_value = subcommand_name(&args) == Some("init");
+    args.iter().any(|arg| {
+        *arg == "--quiet"
+            || arg.strip_prefix('-').is_some_and(|cluster| {
+                cluster
+                    .chars()
+                    .take_while(|flag| {
+                        BOOLEAN_SHORT_FLAGS.contains(*flag) && !(*flag == 'r' && r_takes_value)
+                    })
+                    .any(|flag| flag == 'q')
+            })
+    })
+}
+
+/// The first argument that is neither a flag nor the value of `--colors`.
+fn subcommand_name<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if *arg == "--colors" {
+            args.next();
+        } else if !arg.starts_with('-') {
+            return Some(arg);
+        }
+    }
+    None
 }
 
 pub fn command() -> Command {

@@ -5,7 +5,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use super::render;
 use crate::{
     config::CliSettings,
-    error::Result,
+    error::{LnkError, Result},
     output,
     paths::{HostName, HostScope, RepoPath},
     sync::SyncService,
@@ -108,8 +108,14 @@ fn write_all_lists<W: Write>(writer: &mut output::Writer<W>, repo_path: RepoPath
 
     for host in hosts {
         // One unreadable index must not hide the other hosts.
-        let items = HostName::new(host.as_str())
-            .and_then(|name| SyncService::new(repo_path.clone(), HostScope::Host(name)).list());
+        let items = HostName::new(host.as_str()).and_then(|name| {
+            if name.as_str() != host {
+                return Err(LnkError::environment(
+                    "hostname must not start or end with a space",
+                ));
+            }
+            SyncService::new(repo_path.clone(), HostScope::Host(name)).list()
+        });
         writer.write_str("\n");
         write_section(writer, &format!("Host: {host}"), "🖥️", &items);
         if items.is_ok() {

@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 use common::{
     TestDir, assert_failure, assert_success, combined_output, git, git_output, git_stdout,
-    run_lnk_with_home,
+    install_failing_pre_commit_hook, run_lnk_with_home,
 };
 
 #[test]
@@ -86,8 +86,14 @@ fn recursive_add_collects_nested_files_and_skips_progress_in_non_tty() {
     let home = root.join("home");
     let config = home.join(".config/app");
     fs::create_dir_all(config.join("nested")).unwrap();
-    fs::write(config.join("a.toml"), "a\n").unwrap();
-    fs::write(config.join("nested/b.toml"), "b\n").unwrap();
+    // More than ten files, because fewer never show progress.
+    let mut names = (0..11)
+        .map(|number| format!("file{number:02}.toml"))
+        .collect::<Vec<_>>();
+    names.push("nested/b.toml".to_owned());
+    for name in &names {
+        fs::write(config.join(name), "data\n").unwrap();
+    }
 
     let output = run_lnk_with_home(
         &repo,
@@ -98,11 +104,14 @@ fn recursive_add_collects_nested_files_and_skips_progress_in_non_tty() {
     assert_success(&output);
     assert_eq!(
         fs::read_to_string(repo.join(".lnk")).unwrap(),
-        ".config/app/a.toml\n.config/app/nested/b.toml\n"
+        names
+            .iter()
+            .map(|name| format!(".config/app/{name}\n"))
+            .collect::<String>()
     );
     let text = combined_output(&output);
-    assert!(text.contains("Added 2 files recursively"));
-    assert!(!text.contains("Processing 1/"));
+    assert!(text.contains("Added 12 files recursively"));
+    assert!(!text.contains("Processing"), "{text}");
 }
 
 #[test]
@@ -214,7 +223,6 @@ fn normal_remove_restores_original_file_and_commits() {
     assert!(combined_output(&output).contains("Original file restored"));
 }
 
-#[cfg(unix)]
 #[test]
 fn normal_remove_rolls_back_symlink_index_and_git_stage_after_commit_failure() {
     let root = TestDir::new("lnk-add-rm");
@@ -264,7 +272,6 @@ fn remove_refuses_unmanaged_paths_without_touching_user_file() {
     assert!(combined_output(&output).contains("file is not managed by lnk"));
 }
 
-#[cfg(unix)]
 #[test]
 fn remove_refuses_tracked_path_when_symlink_points_to_wrong_repo_file() {
     let root = TestDir::new("lnk-add-rm");
@@ -279,7 +286,7 @@ fn remove_refuses_tracked_path_when_symlink_points_to_wrong_repo_file() {
     ));
     fs::write(repo.join(".other"), "wrong\n").unwrap();
     fs::remove_file(&file).unwrap();
-    std::os::unix::fs::symlink("../lnk/.other", &file).unwrap();
+    common::symlink_file("../lnk/.other", &file);
 
     let output = run_lnk_with_home(&repo, &home, &["--no-emoji", "rm", path(&file)]);
 
@@ -321,6 +328,12 @@ fn host_remove_restores_host_file_and_cleans_host_storage_only() {
     let root = TestDir::new("lnk-add-rm");
     let repo = init_repo(&root);
     let home = root.join("home");
+    let common_file = write_file(&home, ".bashrc", "common\n");
+    assert_success(&run_lnk_with_home(
+        &repo,
+        &home,
+        &["--no-emoji", "add", path(&common_file)],
+    ));
     let file = write_file(&home, ".ssh/config", "Host work\n");
     assert_success(&run_lnk_with_home(
         &repo,
@@ -338,6 +351,12 @@ fn host_remove_restores_host_file_and_cleans_host_storage_only() {
     assert_regular_file(&file, "Host work\n");
     assert!(!repo.join("work.lnk/.ssh/config").exists());
     assert_eq!(fs::read_to_string(repo.join(".lnk.work")).unwrap(), "");
+    assert_eq!(fs::read_to_string(repo.join(".lnk")).unwrap(), ".bashrc\n");
+    assert_eq!(
+        fs::read_to_string(repo.join(".bashrc")).unwrap(),
+        "common\n"
+    );
+    assert_relative_symlink(&common_file);
     assert!(combined_output(&output).contains("host: work"));
 }
 
@@ -377,15 +396,4 @@ fn assert_regular_file(path: &Path, content: &str) {
     let metadata = fs::symlink_metadata(path).unwrap();
     assert!(!metadata.file_type().is_symlink());
     assert_eq!(fs::read_to_string(path).unwrap(), content);
-}
-
-#[cfg(unix)]
-fn install_failing_pre_commit_hook(repo: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let hook = repo.join(".git/hooks/pre-commit");
-    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    let mut permissions = fs::metadata(&hook).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(hook, permissions).unwrap();
 }

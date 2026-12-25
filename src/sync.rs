@@ -1,10 +1,13 @@
-use std::fs;
+use std::{fs, path::Path};
 
 use crate::{
     error::{LnkError, Result},
-    fs::{FileSystem, RepoRelation, SymlinkStatus, repo_relation, storage_path_for_relative},
+    fs::{
+        FileSystem, SymlinkSnapshot, SymlinkStatus, is_safe_link_path, storage_path_for_relative,
+    },
     git::{DiffColor, Git, StatusInfo},
     paths::{HostScope, RepoPath, home_dir},
+    rollback::Rollback,
     tracker::Tracker,
 };
 
@@ -20,7 +23,8 @@ pub struct RestoreInfo {
     pub backed_up: Vec<String>,
     /// Tracked, but absent from storage.
     pub missing: Vec<String>,
-    /// Restoring these would have replaced or written into the lnk repository.
+    /// Restoring these could have damaged the lnk repository, or reached
+    /// outside storage or the home directory.
     pub refused: Vec<String>,
 }
 
@@ -54,18 +58,25 @@ impl SyncService {
 
     pub fn push(&self, message: &str) -> Result<PushInfo> {
         self.ensure_initialized()?;
+        if let Some(operation) = self.git.operation_in_progress()? {
+            return Err(LnkError::git(format!("a {operation} is in progress"))
+                .with_path(self.tracker.repo_path())
+                .with_suggestion("finish or abort it there, then push again"));
+        }
         // `add -A` would record conflict markers as the resolution.
         if self.git.has_unresolved_conflicts()? {
             return Err(LnkError::git("repository has unresolved merge conflicts")
                 .with_path(self.tracker.repo_path())
                 .with_suggestion("resolve them and run 'git commit' there, then push again"));
         }
+        // Without a remote there is nothing to push, so make no commit either.
+        let remote = self.git.push_remote()?;
         let committed = self.git.has_changes()?;
         if committed {
             self.git.add_all()?;
             self.git.commit(message)?;
         }
-        self.git.push()?;
+        self.git.push(&remote)?;
         Ok(PushInfo { committed })
     }
 
@@ -91,10 +102,12 @@ impl SyncService {
     fn restore_items(&self, items: Vec<String>) -> Result<RestoreInfo> {
         let mut info = RestoreInfo::default();
         let home = home_dir()?;
-        let storage_root = self.tracker.host_storage_path();
 
         for relative_path in items {
-            let repo_item = storage_path_for_relative(&storage_root, &relative_path)?;
+            let Ok(repo_item) = self.tracker.confined_storage_path(&relative_path) else {
+                info.refused.push(relative_path);
+                continue;
+            };
             if !stored_item_exists(&repo_item)? {
                 info.missing.push(relative_path);
                 continue;
@@ -105,20 +118,14 @@ impl SyncService {
             if status == SymlinkStatus::Valid {
                 continue;
             }
-            if repo_relation(&link_path, self.tracker.repo_path()) != RepoRelation::Separate {
+            if !is_safe_link_path(&link_path, &home, self.tracker.repo_path()) {
                 info.refused.push(relative_path);
                 continue;
             }
-            match status {
-                SymlinkStatus::Valid | SymlinkStatus::Missing => {}
-                SymlinkStatus::NotSymlink => {
-                    FileSystem::backup_rename(&link_path)?;
-                    info.backed_up.push(relative_path.clone());
-                }
-                SymlinkStatus::Stale { .. } => FileSystem::remove_symlink(&link_path)?,
+            replace_with_link(&repo_item, &link_path, &status)?;
+            if status == SymlinkStatus::NotSymlink {
+                info.backed_up.push(relative_path.clone());
             }
-
-            FileSystem::create_relative_symlink(&repo_item, &link_path)?;
             info.restored.push(relative_path);
         }
 
@@ -134,8 +141,36 @@ impl SyncService {
     }
 }
 
+/// Puts a link to `repo_item` at `link_path`, or leaves what was there in place.
+fn replace_with_link(repo_item: &Path, link_path: &Path, status: &SymlinkStatus) -> Result<()> {
+    let mut backup = None;
+    let mut old_link = None;
+    match status {
+        SymlinkStatus::Valid | SymlinkStatus::Missing => {}
+        SymlinkStatus::NotSymlink => backup = Some(FileSystem::backup_rename(link_path)?),
+        SymlinkStatus::Stale { .. } => {
+            let link = SymlinkSnapshot::capture(link_path)?;
+            FileSystem::remove_symlink(link_path)?;
+            old_link = Some(link);
+        }
+    }
+
+    FileSystem::create_relative_symlink(repo_item, link_path).map_err(|err| {
+        let mut rollback = Rollback::default();
+        if let Some(backup) = backup {
+            rollback.attempt(fs::rename(&backup, link_path).map_err(|err| {
+                LnkError::filesystem(format!("failed to restore backup: {err}")).with_path(&backup)
+            }));
+        }
+        if let Some(link) = old_link {
+            rollback.attempt(link.restore());
+        }
+        rollback.finish(err)
+    })
+}
+
 /// Only "not there" counts as absent; a permission or I/O error is reported.
-pub(crate) fn stored_item_exists(path: &std::path::Path) -> Result<bool> {
+pub(crate) fn stored_item_exists(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         // A parent that is a file also proves that the item does not exist.

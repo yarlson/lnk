@@ -78,10 +78,23 @@ fn emoji_flags_are_mutually_exclusive_at_any_level() {
 
 #[test]
 fn quiet_is_read_from_unparsed_arguments() {
-    for quiet in [&["-q"][..], &["add", "--quiet"], &["add", "-nq"]] {
+    for quiet in [
+        &["-q"][..],
+        &["add", "--quiet"],
+        &["add", "-nq"],
+        &["add", "-rq", "init"],
+        &["init", "-qr", "url"],
+        &["--colors", "init", "add", "-rq"],
+    ] {
         assert!(quiet_requested(&args(quiet)), "{quiet:?}");
     }
-    for loud in [&["add", "--", "-q"][..], &["add", "-Hqa"], &["--quietly"]] {
+    for loud in [
+        &["add", "--", "-q"][..],
+        &["add", "-Hqa"],
+        &["--quietly"],
+        &["init", "-rq"],
+        &["--colors", "never", "init", "-rq"],
+    ] {
         assert!(!quiet_requested(&args(loud)), "{loud:?}");
     }
 }

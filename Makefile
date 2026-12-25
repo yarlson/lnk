@@ -136,8 +136,14 @@ release-deps-check:
 ## goreleaser-check: Validate GoReleaser configuration
 goreleaser-check:
 	@echo "$(BLUE)Validating GoReleaser configuration...$(NC)"
-	@goreleaser check
-	@echo "$(GREEN)✓ GoReleaser configuration is valid$(NC)"
+	@goreleaser check; status=$$?; \
+	if [ $$status -eq 2 ]; then \
+		echo "$(YELLOW)⚠ GoReleaser configuration is valid, but uses deprecated options$(NC)"; \
+	elif [ $$status -ne 0 ]; then \
+		echo "$(RED)GoReleaser configuration is invalid$(NC)"; exit $$status; \
+	else \
+		echo "$(GREEN)✓ GoReleaser configuration is valid$(NC)"; \
+	fi
 
 ## goreleaser-snapshot: Build snapshot release with GoReleaser
 goreleaser-snapshot: release-deps-check goreleaser-check

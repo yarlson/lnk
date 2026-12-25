@@ -7,13 +7,15 @@ use std::{
 
 use crate::{
     error::{LnkError, Result},
-    fs::unique_sibling,
+    fs::{canonicalize, confined_storage_path, discard, physical_location, unique_sibling},
     paths::{HostScope, RepoPath},
 };
 
 const COMMON_INDEX: &str = ".lnk";
 const HOST_INDEX_PREFIX: &str = ".lnk.";
-const EDITOR_SWAP_SUFFIXES: [&str; 5] = [".swp", ".swo", ".swn", ".swx", "~"];
+const HOST_STORAGE_SUFFIX: &str = ".lnk";
+/// An index with one of these endings would be ignored as an editor's file.
+pub(crate) const EDITOR_SWAP_SUFFIXES: [&str; 5] = [".swp", ".swo", ".swn", ".swx", "~"];
 
 /// The exact bytes of an index file, or `None` when it did not exist.
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -50,6 +52,20 @@ impl Tracker {
 
     pub fn host_storage_path(&self) -> PathBuf {
         self.host_scope.storage_path(&self.repo_path)
+    }
+
+    /// Where `relative` is stored. A path that leaves this scope's storage, by
+    /// its spelling or through a symlink in the repository, is an error.
+    pub(crate) fn confined_storage_path(&self, relative: &str) -> Result<PathBuf> {
+        let root = self.host_storage_path();
+        let path = confined_storage_path(self.repo_path(), &root, Path::new(relative))?;
+        let real_root = canonicalize(&root).unwrap_or(root);
+        let location = physical_location(&path);
+        let inside = location.strip_prefix(real_root).unwrap_or(&location);
+        if self.host_scope == HostScope::Common && is_layout_path(&inside.to_string_lossy()) {
+            return Err(LnkError::filesystem("path belongs to the lnk repository").with_path(path));
+        }
+        Ok(path)
     }
 
     pub fn managed_items(&self) -> Result<Vec<String>> {
@@ -102,6 +118,17 @@ impl Tracker {
 
         write_atomically(&path, content.as_bytes())
     }
+}
+
+/// Whether a path in common storage would hit git metadata, an index or host
+/// storage. Compared without case for case-insensitive disks.
+pub(crate) fn is_layout_path(relative: &str) -> bool {
+    let root = relative
+        .split(['/', std::path::MAIN_SEPARATOR])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    root == ".git" || root.starts_with(HOST_INDEX_PREFIX) || root.ends_with(HOST_STORAGE_SUFFIX)
 }
 
 /// Entries are kept byte for byte: a file name may start or end with a space.
@@ -223,7 +250,7 @@ fn write_atomically(path: &Path, content: &[u8]) -> Result<()> {
         .and_then(|()| fs::rename(&temporary, path));
     result.map_err(|err| {
         // The write error is the one to report; a leftover temporary file is harmless.
-        let _ = fs::remove_file(&temporary);
+        let _ = discard(&temporary);
         write_failed(path, &err)
     })
 }
@@ -315,6 +342,25 @@ mod tests {
         fs::remove_file(tracker.lnk_file_path()).unwrap();
         fs::create_dir(tracker.lnk_file_path()).unwrap();
         assert!(tracker.write_managed_items(vec![".a".to_owned()]).is_err());
+        assert_eq!(fs::read_dir(repo.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_write_deletes_its_read_only_temporary_file() {
+        let repo = TestDir::new("lnk-tracker");
+        let tracker = Tracker::new(repo_path(repo.path()), HostScope::Common);
+        let index = tracker.lnk_file_path();
+        // The temporary file takes over this read-only attribute, and cannot replace a directory.
+        fs::create_dir(&index).unwrap();
+        let writable = fs::metadata(&index).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&index, read_only).unwrap();
+
+        let result = tracker.write_managed_items(vec![".a".to_owned()]);
+        fs::set_permissions(&index, writable).unwrap();
+
+        assert!(result.is_err());
         assert_eq!(fs::read_dir(repo.path()).unwrap().count(), 1);
     }
 

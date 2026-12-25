@@ -67,7 +67,7 @@ lnk add --host laptop ~/.ssh/config       # host-specific
 lnk add --dry-run ~/.tmux.conf            # preview first
 ```
 
-`lnk add` only takes files and directories inside your home directory. It refuses symlinks, the home directory itself, the lnk repository and its parents, and a directory that contains a Git repository. `--recursive` skips symlinks and `.git`.
+`lnk add` only takes files and directories inside your home directory, also after symlinked parents are resolved. It refuses symlinks, empty directories, the home directory itself, the lnk repository and its parents, and a directory that contains a Git repository. `--recursive` skips symlinks and `.git`.
 
 ### Sync
 

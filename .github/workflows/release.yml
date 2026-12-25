@@ -32,6 +32,8 @@ jobs:
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+          # A restored `.zig-cache/` would make the tree dirty, and GoReleaser refuses that.
+          use-cache: false
 
       - name: Install cargo-zigbuild
         run: cargo install --locked cargo-zigbuild --version ${{ env.CARGO_ZIGBUILD_VERSION }}

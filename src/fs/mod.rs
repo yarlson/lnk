@@ -8,7 +8,8 @@ use std::{
 use crate::error::{LnkError, Result};
 
 pub(crate) use self::locate::{
-    RepoRelation, canonicalize, identity, normalize_lexical, physical_location, repo_relation,
+    RepoRelation, canonicalize, confined_storage_path, identity, is_physically_inside,
+    is_safe_link_path, is_symlink, normalize_lexical, physical_location, repo_relation,
 };
 pub use self::locate::{normalize_absolute, relative_path, storage_path_for_relative};
 pub(crate) use self::transfer::discard;
@@ -172,9 +173,13 @@ impl FileSystem {
     /// Removes a symlink without touching its target.
     pub fn remove_symlink(path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
-        unlink(path).map_err(|err| {
-            LnkError::filesystem(format!("failed to remove symlink: {err}")).with_path(path)
-        })
+        let failed =
+            |err| LnkError::filesystem(format!("failed to remove symlink: {err}")).with_path(path);
+        let metadata = fs::symlink_metadata(path).map_err(failed)?;
+        if !metadata.file_type().is_symlink() {
+            return Err(LnkError::filesystem("path is not a symlink").with_path(path));
+        }
+        unlink(path).map_err(failed)
     }
 
     /// The physical path that the symlink at `link_path` points to.
@@ -256,6 +261,20 @@ pub(crate) fn unique_sibling(path: &Path, label: &str) -> PathBuf {
     name.push(path.file_name().unwrap_or_default());
     name.push(format!(".{label}-{}-{nanos}-{id}", std::process::id()));
     path.with_file_name(name)
+}
+
+/// Deletes the directories that a removed item left empty, up to but not including `root`.
+pub(crate) fn prune_empty_parents(path: &Path, root: &Path) {
+    for dir in path
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != root && dir.starts_with(root))
+    {
+        // `remove_dir` refuses a directory with content, which ends the walk.
+        if fs::remove_dir(dir).is_err() {
+            return;
+        }
+    }
 }
 
 pub(crate) fn symlink_rejected(path: &Path) -> LnkError {

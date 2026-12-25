@@ -1,8 +1,11 @@
+use std::collections::BTreeSet;
+
 use crate::{
     error::{LnkError, Result},
-    fs::{FileSystem, RepoRelation, SymlinkStatus, repo_relation, storage_path_for_relative},
+    fs::{FileSystem, SymlinkStatus, is_safe_link_path, storage_path_for_relative},
     git::Git,
     paths::{HostScope, RepoPath, home_dir},
+    rollback::Rollback,
     sync::{SyncService, stored_item_exists},
     tracker::Tracker,
 };
@@ -19,7 +22,8 @@ pub struct DoctorResult {
     pub invalid_entries: Vec<String>,
     pub broken_symlinks: Vec<String>,
     pub backed_up: Vec<String>,
-    /// Entries that cannot be restored without damaging the lnk repository.
+    /// Entries whose repair could damage the lnk repository, or reach outside
+    /// storage or the home directory.
     pub unsafe_entries: Vec<String>,
 }
 
@@ -54,13 +58,18 @@ impl DoctorService {
             unsafe_entries: Vec::new(),
         };
 
+        let mut seen = BTreeSet::new();
         for item in items {
-            let repo_item = match storage_path_for_relative(&storage_root, &item) {
-                Ok(path) => path,
-                Err(_) => {
-                    result.invalid_entries.push(item);
-                    continue;
-                }
+            if !seen.insert(item.clone()) {
+                continue;
+            }
+            if storage_path_for_relative(&storage_root, &item).is_err() {
+                result.invalid_entries.push(item);
+                continue;
+            }
+            let Ok(repo_item) = self.tracker.confined_storage_path(&item) else {
+                result.unsafe_entries.push(item);
+                continue;
             };
             if !stored_item_exists(&repo_item)? {
                 result.invalid_entries.push(item);
@@ -71,7 +80,7 @@ impl DoctorService {
             if FileSystem::symlink_status(&link_path, &repo_item)? == SymlinkStatus::Valid {
                 continue;
             }
-            if repo_relation(&link_path, self.tracker.repo_path()) == RepoRelation::Separate {
+            if is_safe_link_path(&link_path, &home, self.tracker.repo_path()) {
                 result.broken_symlinks.push(item);
             } else {
                 result.unsafe_entries.push(item);
@@ -91,7 +100,9 @@ impl DoctorService {
             let restore = self
                 .sync
                 .restore_symlinks_for_items(result.broken_symlinks.clone())?;
+            result.broken_symlinks = restore.restored;
             result.backed_up = restore.backed_up;
+            result.unsafe_entries.extend(restore.refused);
         }
 
         if !result.invalid_entries.is_empty() {
@@ -102,6 +113,7 @@ impl DoctorService {
     }
 
     fn prune_invalid_entries(&self, invalid_entries: &[String]) -> Result<()> {
+        let snapshot = self.tracker.snapshot()?;
         let kept = self
             .tracker
             .managed_items()?
@@ -109,11 +121,21 @@ impl DoctorService {
             .filter(|item| !invalid_entries.contains(item))
             .collect::<Vec<_>>();
         self.tracker.write_managed_items(kept)?;
+        self.commit_index(&cleaned_message(invalid_entries.len()))
+            .map_err(|err| {
+                let mut rollback = Rollback::default();
+                rollback.attempt(self.tracker.restore(&snapshot));
+                rollback.attempt(self.git.unstage(&[self.tracker.lnk_file_name()]));
+                rollback.finish(err)
+            })
+    }
+
+    fn commit_index(&self, message: &str) -> Result<()> {
         let index = self.tracker.lnk_file_name();
         self.git.add(&index)?;
         // Dropping an entry that was never committed restores the committed index.
         if self.git.has_staged_changes(&[index])? {
-            self.git.commit(&cleaned_message(invalid_entries.len()))?;
+            self.git.commit(message)?;
         }
         Ok(())
     }

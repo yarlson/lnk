@@ -11,6 +11,9 @@ use crate::{
     paths::logical_current_dir,
 };
 
+/// The limit that Linux applies before it reports a symlink loop.
+const MAX_FOLLOWED_LINKS: usize = 40;
+
 /// Identifies one file however its path is spelled.
 #[cfg(unix)]
 #[derive(Debug, Clone, Eq, Ord, PartialEq, PartialOrd)]
@@ -109,6 +112,89 @@ pub(crate) fn repo_relation(path: &Path, repo: &Path) -> RepoRelation {
     } else {
         RepoRelation::Separate
     }
+}
+
+/// Whether `path` lies inside `dir` once the symlinks in its parents are resolved.
+pub(crate) fn is_physically_inside(path: &Path, dir: &Path) -> bool {
+    let location = physical_location(path);
+    let real_dir = canonicalize(dir).unwrap_or_else(|_| physical_location(dir));
+    if location.starts_with(&real_dir) {
+        return true;
+    }
+    // Identity catches other spellings, as on a case-insensitive filesystem.
+    identity(&real_dir).is_ok_and(|dir_id| {
+        location
+            .ancestors()
+            .skip(1)
+            .any(|ancestor| identity(ancestor).is_ok_and(|id| id == dir_id))
+    })
+}
+
+/// Whether lnk may create or replace something at `link_path`: it must stay in
+/// `home`, and must not touch `repo` or be reached through a link stored there.
+pub(crate) fn is_safe_link_path(link_path: &Path, home: &Path, repo: &Path) -> bool {
+    repo_relation(link_path, repo) == RepoRelation::Separate
+        && is_physically_inside(link_path, home)
+        && !link_path
+            .parent()
+            .is_some_and(|parent| follows_link_in(parent, repo))
+}
+
+/// Resolves `path` one component at a time, because the resolved location no
+/// longer shows that a link inside `repo` was on the way.
+fn follows_link_in(path: &Path, repo: &Path) -> bool {
+    let steps = |path: &Path| {
+        path.components()
+            .rev()
+            .map(|component| component.as_os_str().to_os_string())
+            .collect::<Vec<_>>()
+    };
+    let mut pending = steps(path);
+    let mut current = PathBuf::new();
+    let mut followed = 0;
+    while let Some(step) = pending.pop() {
+        if step == "." {
+            continue;
+        }
+        if step == ".." {
+            current.pop();
+            continue;
+        }
+        current.push(step);
+        let Ok(target) = fs::read_link(&current) else {
+            continue;
+        };
+        followed += 1;
+        if followed > MAX_FOLLOWED_LINKS || is_physically_inside(&current, repo) {
+            return true;
+        }
+        current.pop();
+        pending.extend(steps(&simplify(target)));
+    }
+    false
+}
+
+/// `relative_path` below `storage_root`, refused when a symlink between
+/// `boundary` and the item could lead somewhere else.
+pub(crate) fn confined_storage_path(
+    boundary: &Path,
+    storage_root: &Path,
+    relative_path: &Path,
+) -> Result<PathBuf> {
+    let path = storage_path_for_relative(storage_root, relative_path)?;
+    let through_symlink = path
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != boundary)
+        .any(is_symlink);
+    if through_symlink || !is_physically_inside(&path, storage_root) {
+        return Err(path_escape(relative_path));
+    }
+    Ok(path)
+}
+
+pub(crate) fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
 }
 
 pub fn storage_path_for_relative(

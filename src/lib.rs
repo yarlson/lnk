@@ -9,6 +9,7 @@ pub mod init;
 pub mod mutate;
 pub mod output;
 pub mod paths;
+mod rollback;
 pub mod sync;
 pub mod tracker;
 

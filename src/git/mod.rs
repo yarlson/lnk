@@ -78,6 +78,11 @@ impl Git {
         if !self.is_git_repository() {
             return Ok(false);
         }
+        // An index file next to a `.git` that git cannot read is not a repository.
+        self.run_git(
+            TimeoutKind::Short,
+            &["rev-parse", "--resolve-git-dir", ".git"],
+        )?;
         if tracker::has_index_file(&self.repo_path)? {
             return Ok(true);
         }
@@ -172,11 +177,32 @@ impl Git {
         if !unmerged.stdout.is_empty() {
             return Ok(true);
         }
-        let merge_head = self.run_git_raw(
-            TimeoutKind::Short,
-            &["rev-parse", "-q", "--verify", "MERGE_HEAD"],
-        )?;
-        Ok(merge_head.status.success())
+        self.has_ref("MERGE_HEAD")
+    }
+
+    /// The name of a stopped operation other than a merge. A commit made now
+    /// would land inside it, often on a detached `HEAD`.
+    pub fn operation_in_progress(&self) -> Result<Option<&'static str>> {
+        // Git keeps `REBASE_HEAD` after a finished rebase; only the state directories are exact.
+        for state in ["rebase-merge", "rebase-apply"] {
+            let output = self.run_git(TimeoutKind::Short, &["rev-parse", "--git-path", state])?;
+            let path = self.repo_path.join(output.stdout_text().trim_end());
+            let exists = path.try_exists().map_err(|err| {
+                LnkError::filesystem(format!("unable to access Git state: {err}")).with_path(&path)
+            })?;
+            if exists {
+                return Ok(Some("rebase"));
+            }
+        }
+        for (reference, operation) in [
+            ("CHERRY_PICK_HEAD", "cherry-pick"),
+            ("REVERT_HEAD", "revert"),
+        ] {
+            if self.has_ref(reference)? {
+                return Ok(Some(operation));
+            }
+        }
+        Ok(None)
     }
 
     /// The raw patch of tracked uncommitted changes (staged and unstaged);
@@ -212,8 +238,12 @@ impl Git {
     }
 
     fn has_head(&self) -> Result<bool> {
+        self.has_ref("HEAD")
+    }
+
+    fn has_ref(&self, name: &str) -> Result<bool> {
         let output =
-            self.run_git_raw(TimeoutKind::Short, &["rev-parse", "-q", "--verify", "HEAD"])?;
+            self.run_git_raw(TimeoutKind::Short, &["rev-parse", "-q", "--verify", name])?;
         Ok(output.status.success())
     }
 

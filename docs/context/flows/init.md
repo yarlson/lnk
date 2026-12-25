@@ -14,9 +14,11 @@ The user lands with an empty Git repo at the repo path and is prompted to `lnk a
 
 ## With a remote (`lnk init -r <url>`)
 
+An empty URL is an error; it does not fall back to a local repository.
+
 1. If the repo path has any content, refuse unless `--force`: `ErrorKind::ManagedFilesExist` when it has a `.lnk` file, else `ErrorKind::RepoNotEmpty`. With `--force`, the CLI prints a warning before it starts.
 2. `Git::clone_repo(url)`:
-   - Refuse a repo path that contains the home directory.
+   - Refuse a repo path that contains the home directory, by its own path or by the target of a symlinked home.
    - `git clone -- <url> <temporary sibling>` from the caller's directory, so a relative URL means what the user typed (5-minute timeout).
    - On success, rename the old repo path aside, move the clone into place, and delete the old copy. A failed clone or swap leaves the old content where it was.
    - Set upstream: try `branch --set-upstream-to=origin/main main`, else `origin/master master`, else best-effort `origin/HEAD`.

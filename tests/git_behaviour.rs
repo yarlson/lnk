@@ -132,6 +132,10 @@ fn push_reports_a_commit_only_when_it_made_one() {
     fs::write(sandbox.repo.join("new"), "data\n").unwrap();
     let dirty = sandbox.ok(&["--no-emoji", "push", "with a change"]);
     assert!(dirty.contains("Commit: with a change"), "{dirty}");
+    assert_eq!(
+        git_stdout(&sandbox.repo, &["log", "-1", "--format=%s"]).trim(),
+        "with a change"
+    );
 }
 
 #[test]
@@ -172,4 +176,113 @@ fn diff_includes_staged_changes_with_and_without_head() {
     let staged_diff = sandbox.ok(&["--no-emoji", "diff"]);
     assert!(staged_diff.contains("+updated"), "{staged_diff}");
     assert!(!sandbox.lnk(&["--quiet", "diff"]).status.success());
+}
+
+#[test]
+fn ignores_git_variables_that_point_at_another_repository() {
+    let sandbox = Sandbox::new("lnk-git");
+    sandbox.write(".vimrc", "data\n");
+    let nowhere = sandbox.root.join("nowhere");
+
+    for args in [&["add", ".vimrc"][..], &["status"]] {
+        let mut command = sandbox.command(args);
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        ] {
+            command.env(name, &nowhere);
+        }
+        command.env("GIT_NAMESPACE", "other");
+        common::assert_success(&command.output().unwrap());
+    }
+
+    assert_eq!(
+        git_stdout(&sandbox.repo, &["ls-tree", "--name-only", "HEAD"]),
+        ".lnk\n.vimrc\n"
+    );
+    assert_eq!(sandbox.status(), "");
+    assert!(!nowhere.exists());
+}
+
+#[test]
+fn push_without_a_remote_makes_no_commit() {
+    let sandbox = Sandbox::new("lnk-git");
+    commit_file(&sandbox.repo, ".lnk", "");
+    fs::write(sandbox.repo.join("new"), "data\n").unwrap();
+
+    let text = sandbox.fail(&["push"]);
+
+    assert!(text.contains("failed to push changes"), "{text}");
+    assert!(
+        text.contains("no remote repository is configured"),
+        "{text}"
+    );
+    assert_eq!(common::commit_count(&sandbox.repo), 1);
+    assert_eq!(sandbox.status(), "?? new\n");
+}
+
+#[test]
+fn push_refuses_during_a_rebase_and_works_after_it() {
+    let sandbox = Sandbox::new("lnk-git");
+    commit_file(&sandbox.repo, ".vimrc", "base\n");
+    let remote = common::push_to_new_remote(&sandbox.root, &sandbox.repo);
+    let other = other_clone(&sandbox, &remote);
+    commit_file(&other, ".vimrc", "theirs\n");
+    git(&other, &["push"]);
+    commit_file(&sandbox.repo, ".vimrc", "ours\n");
+    git(&sandbox.repo, &["config", "pull.rebase", "true"]);
+    sandbox.fail(&["pull"]);
+    fs::write(sandbox.repo.join(".vimrc"), "resolved\n").unwrap();
+    git(&sandbox.repo, &["add", ".vimrc"]);
+    let head = git_stdout(&sandbox.repo, &["rev-parse", "HEAD"]);
+
+    let text = sandbox.fail(&["push"]);
+
+    assert!(text.contains("a rebase is in progress"), "{text}");
+    assert_eq!(git_stdout(&sandbox.repo, &["rev-parse", "HEAD"]), head);
+
+    // Git keeps `REBASE_HEAD` after this, which must not block later pushes.
+    git(
+        &sandbox.repo,
+        &["-c", "core.editor=true", "rebase", "--continue"],
+    );
+    sandbox.ok(&["push"]);
+    assert_eq!(git_stdout(&remote, &["show", "main:.vimrc"]), "resolved\n");
+}
+
+#[test]
+fn push_refuses_during_a_cherry_pick_and_a_revert() {
+    let sandbox = Sandbox::new("lnk-git");
+    commit_file(&sandbox.repo, ".vimrc", "base\n");
+    common::push_to_new_remote(&sandbox.root, &sandbox.repo);
+    git(&sandbox.repo, &["checkout", "-b", "side"]);
+    commit_file(&sandbox.repo, ".vimrc", "side\n");
+    git(&sandbox.repo, &["checkout", "main"]);
+    commit_file(&sandbox.repo, ".vimrc", "main\n");
+    commit_file(&sandbox.repo, ".vimrc", "newer\n");
+
+    for (operation, commit) in [("cherry-pick", "side"), ("revert", "HEAD~1")] {
+        assert!(
+            !common::git_output(&sandbox.repo, &[operation, commit])
+                .status
+                .success()
+        );
+        fs::write(sandbox.repo.join(".vimrc"), "resolved\n").unwrap();
+        git(&sandbox.repo, &["add", ".vimrc"]);
+        let head = git_stdout(&sandbox.repo, &["rev-parse", "HEAD"]);
+
+        let text = sandbox.fail(&["push"]);
+
+        assert!(
+            text.contains(&format!("a {operation} is in progress")),
+            "{text}"
+        );
+        assert_eq!(git_stdout(&sandbox.repo, &["rev-parse", "HEAD"]), head);
+        git(&sandbox.repo, &[operation, "--abort"]);
+    }
+    sandbox.ok(&["push"]);
 }
