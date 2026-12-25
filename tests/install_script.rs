@@ -262,8 +262,8 @@ fn takes_the_latest_version_from_the_redirect_or_falls_back() {
     let no_release = format!("HTTP/2 302\r\nLocation: {releases}\r\n\r\n");
     for (headers, version) in [
         (Some(redirect.as_str()), "v1.2.3"),
-        (Some(&no_release), "v0.9.1"),
-        (None, "v0.9.1"),
+        (Some(&no_release), "v0.10.0"),
+        (None, "v0.10.0"),
     ] {
         let release = Release::new("Linux_x86_64", "lnk", WORKING);
         release.uname("Linux", "x86_64");

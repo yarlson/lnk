@@ -18,7 +18,7 @@ INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 BINARY_NAME="lnk"
 
 # Fallback version if redirect fails
-FALLBACK_VERSION="v0.9.1"
+FALLBACK_VERSION="v0.10.0"
 
 # Detect OS and architecture
 detect_platform() {
