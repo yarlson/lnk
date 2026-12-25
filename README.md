@@ -37,6 +37,17 @@ Or grab a binary from [releases](https://github.com/yarlson/lnk/releases), or bu
 cargo install --locked --git https://github.com/yarlson/lnk lnk
 ```
 
+## Shell completion
+
+`lnk completion <shell>` prints a completion script. Add one line to your shell's startup file:
+
+```bash
+eval "$(lnk completion bash)"                                # ~/.bashrc
+source <(lnk completion zsh)                                 # ~/.zshrc, after compinit
+lnk completion fish | source                                 # ~/.config/fish/config.fish
+lnk completion powershell | Out-String | Invoke-Expression   # $PROFILE
+```
+
 ## How it works
 
 ```
@@ -146,6 +157,7 @@ That's it. Bootstrap runs automatically, symlinks get restored, you're working.
 | `pull [--host H]`                                  | Pull and restore symlinks                   |
 | `doctor [--host H] [--dry-run]`                    | Find and fix repo health issues             |
 | `bootstrap`                                        | Run bootstrap.sh from repo                  |
+| `completion <shell>`                               | Print a shell completion script             |
 
 ## Global Options
 

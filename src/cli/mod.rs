@@ -11,6 +11,7 @@ use crate::output;
 use crate::paths::{HostName, HostScope};
 
 mod bootstrap;
+mod completion;
 mod doctor;
 mod init;
 mod list;
@@ -162,6 +163,7 @@ pub fn command() -> Command {
         .subcommand(sync::pull_command())
         .subcommand(doctor::command())
         .subcommand(bootstrap::command())
+        .subcommand(completion::command())
 }
 
 fn version() -> &'static str {
@@ -213,6 +215,7 @@ pub fn execute_matches(matches: &ArgMatches) -> crate::error::Result<()> {
         Some(("push", sub_matches)) => sync::execute_push(sub_matches, settings, style),
         Some(("pull", sub_matches)) => sync::execute_pull(sub_matches, settings, style),
         Some(("doctor", sub_matches)) => doctor::execute(sub_matches, settings, style),
+        Some(("completion", sub_matches)) => completion::execute(sub_matches, style),
         Some((name, _)) => Err(LnkError::not_implemented(name)),
         // Only global flags were given.
         None if settings.quiet => Ok(()),

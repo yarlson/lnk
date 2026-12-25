@@ -49,6 +49,7 @@ The CLI resolves `RepoPath`, `HostScope`, and `CliSettings`, then constructs the
 
 - `src/cli/mod.rs` builds the root command, registers persistent flags (`--colors`, `--emoji`, `--no-emoji`, `--quiet`/`-q`) and `-v`/`--version`, prints help for a bare `lnk`, and dispatches subcommands.
 - `src/cli/{init,mutate,list,status,sync,doctor,bootstrap}.rs` contain command-specific argument definitions, service calls, and output selection.
+- `src/cli/completion.rs` generates the shell completion script from the root command with `clap_complete`. It calls no domain service.
 - `src/output/mod.rs` defines `Writer`, `Message`, and `render_error`. `Writer` owns quiet suppression and write-error capture.
 - `config::CliSettings` and `config::CliConfig` model final output settings. Color auto-detection uses `NO_COLOR` and terminal detection at command execution time.
 - `output::render_error` is the single error rendering path; `cli::run` calls it for any `execute_matches` error.

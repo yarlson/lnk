@@ -3,7 +3,7 @@ mod common;
 
 use std::fs;
 
-use common::{Sandbox, assert_success, combined_output, is_symlink};
+use common::{Sandbox, assert_failure, assert_success, combined_output, is_symlink};
 
 #[test]
 fn bare_invocation_prints_help_with_examples_and_succeeds() {
@@ -175,4 +175,62 @@ fn a_missing_repository_is_reported_before_a_missing_home() {
         let text = combined_output(&output);
         assert!(text.contains("not initialized"), "{args:?}: {text}");
     }
+}
+
+#[test]
+fn completion_prints_a_script_for_each_shell() {
+    let sandbox = Sandbox::new("lnk-cli");
+
+    for (shell, marker) in [
+        ("bash", "complete -F _lnk"),
+        ("zsh", "#compdef lnk"),
+        ("fish", "complete -c lnk"),
+        ("powershell", "Register-ArgumentCompleter"),
+    ] {
+        let output = sandbox.lnk(&["completion", shell]);
+        assert_success(&output);
+        let script = String::from_utf8(output.stdout).unwrap();
+        for expected in [marker, "add", "pull"] {
+            assert!(script.contains(expected), "{shell} lacks {expected}");
+        }
+    }
+}
+
+#[test]
+fn quiet_does_not_suppress_the_completion_script() {
+    let sandbox = Sandbox::new("lnk-cli");
+
+    let script = sandbox.ok(&["completion", "zsh"]);
+
+    assert!(script.contains("#compdef lnk"), "{script}");
+    assert_eq!(sandbox.ok(&["--quiet", "completion", "zsh"]), script);
+}
+
+#[test]
+fn completion_rejects_an_unknown_shell() {
+    let sandbox = Sandbox::new("lnk-cli");
+
+    let output = sandbox.lnk(&["completion", "nosuchshell"]);
+
+    assert_failure(&output);
+    assert!(output.stdout.is_empty());
+    let text = combined_output(&output);
+    assert!(text.contains("nosuchshell"), "{text}");
+}
+
+#[test]
+fn completion_reports_a_failed_write() {
+    let sandbox = Sandbox::new("lnk-cli");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+
+    let output = sandbox
+        .command(&["completion", "zsh"])
+        .stdout(writer)
+        .output()
+        .unwrap();
+
+    assert_failure(&output);
+    let text = combined_output(&output);
+    assert!(text.contains("failed to write output"), "{text}");
 }

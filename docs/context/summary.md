@@ -35,12 +35,13 @@ A single error type (`error::LnkError`) carries a stable kind, message, optional
 - Sync status (ahead/behind/dirty/no-remote), uncommitted diff, commit and push, pull and re-link. Handles repositories with no remote configured by showing local state and guiding the user to add a remote.
 - Health checks: detect and repair broken symlinks and stale index entries.
 - Backs up pre-existing real files at symlink destinations to `<path>.lnk-backup` instead of overwriting on `pull`; if the backup path already exists, restore stops rather than replacing it. Reports both restored symlinks and backed-up files separately.
+- Shell completion scripts via `lnk completion <shell>` (bash, zsh, fish, PowerShell, elvish).
 - Output controls: `--colors auto|always|never`, `--emoji` / `--no-emoji`, `--quiet`/`-q`, plus `NO_COLOR` env.
 
 ## Tech Stack
 
 - Rust 1.93.1 for the released CLI.
-- clap for Rust CLI parsing.
+- clap for Rust CLI parsing, clap_complete for shell completion scripts.
 - System `git` invoked as a subprocess (with timeouts).
 - GoReleaser for Rust cross-platform binary releases (static musl Linux and macOS amd64/arm64, Windows amd64) and Homebrew tap publishing.
 - GitHub Actions for Rust CI, release snapshot validation, release on tag push, and PR validation of the GoReleaser config.

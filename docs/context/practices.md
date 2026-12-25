@@ -10,10 +10,10 @@ Conventions and invariants that are enforced by code or test, not aspirational s
 
 ## Output
 
-- All formatted output flows through `output::Writer` and `output::Message`, never direct stdout/stderr writes except clap parse errors and bootstrap script stdio. `lnk diff` writes git's bytes unchanged.
+- All formatted output flows through `output::Writer` and `output::Message`, never direct stdout/stderr writes except clap parse errors and bootstrap script stdio. `lnk diff` writes git's bytes unchanged. `lnk completion` writes its script even with `--quiet`.
 - Color is decided by `--colors auto|always|never` plus a non-empty `NO_COLOR` (env wins only in `auto` mode).
 - `--emoji` and `--no-emoji` are mutually exclusive (enforced via clap conflicts).
-- `--quiet`/`-q` suppresses all `Writer` output; the only signal is the exit code.
+- `--quiet`/`-q` suppresses all `Writer` output; the only signal is the exit code. `lnk completion` is the exception.
 - Auto-detection of TTY happens at command execution when building `OutputStyle`; explicit flags pin the config.
 - Progress updates with carriage-return redraws only appear when stdout is a terminal. In piped or redirected contexts, progress text is omitted entirely to prevent log corruption.
 
