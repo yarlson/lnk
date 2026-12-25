@@ -11,7 +11,10 @@ use crate::{
     error::{LnkError, Result},
     mutate::{AddInfo, AddMode, MutationService},
     output,
-    paths::{HostScope, ManagedPathContext, RepoPath, display_source_path, home_dir, home_dir_opt},
+    paths::{
+        DisplayPath, HostScope, ManagedPathContext, RepoPath, display_source_path, home_dir,
+        home_dir_opt,
+    },
 };
 
 const DISPLAY_LIMIT: usize = 5;
@@ -197,8 +200,10 @@ pub(super) fn execute_rm(
             )
             .write_str("   ")
             .write(
-                output::Message::new(context.display_storage_path_for(&info.source)?.to_string())
-                    .emoji("↩️"),
+                output::Message::new(
+                    DisplayPath::new(&info.storage_path, Some(&context.home_dir)).to_string(),
+                )
+                .emoji("↩️"),
             )
             .write_str(" → ")
             .writeln(output::colored(

@@ -1,7 +1,10 @@
 //! `rm`, `rm --force`, `doctor` and `pull` must never destroy user data.
 mod common;
 
-use std::fs;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use common::{Sandbox, assert_regular_file, git_stdout, is_symlink};
 
@@ -435,5 +438,98 @@ fn parent_components_after_a_symlink_mean_the_parent_of_its_target() {
         assert_eq!(sandbox.index(".lnk"), "target\n");
         assert!(fs::symlink_metadata(&intended).is_err());
         assert_eq!(fs::read_to_string(&sibling).unwrap(), "sibling\n");
+    }
+}
+
+/// Tracks `name` as the Go version did: the index entry, the stored copy and a link at `link`.
+fn track_legacy(sandbox: &Sandbox, name: &str, link: &Path) -> PathBuf {
+    let stored = common::write_file(&sandbox.repo, name, "data\n");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    common::symlink_file(&stored, link);
+    common::git(&sandbox.repo, &["add", "-A"]);
+    track(sandbox, ".lnk", &format!("{name}\n"));
+    stored
+}
+
+/// The Go name of a path outside the home directory.
+#[cfg(unix)]
+fn root_stripped(path: &Path) -> &str {
+    path.strip_prefix("/").unwrap().to_str().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_restores_a_legacy_entry_outside_home() {
+    let sandbox = Sandbox::new("lnk-safe-rm");
+    let file = sandbox.root.join("outside/app.conf");
+    let stored = track_legacy(&sandbox, root_stripped(&file), &file);
+
+    let text = sandbox.ok(&["rm", file.to_str().unwrap()]);
+
+    assert_regular_file(&file, "data\n");
+    assert_force_removed(&sandbox, root_stripped(&file));
+    assert!(fs::symlink_metadata(&stored).is_err());
+    assert!(text.contains("app.conf"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn force_remove_drops_a_legacy_entry_outside_home() {
+    let sandbox = Sandbox::new("lnk-safe-rm");
+    let file = sandbox.root.join("outside/app.conf");
+    track_legacy(&sandbox, root_stripped(&file), &file);
+
+    sandbox.ok(&["rm", "--force", file.to_str().unwrap()]);
+
+    assert!(
+        fs::symlink_metadata(&file).is_err(),
+        "the link is still there"
+    );
+    assert_force_removed(&sandbox, root_stripped(&file));
+}
+
+#[test]
+fn remove_reaches_a_legacy_entry_through_a_parent_that_leaves_home() {
+    for force in [false, true] {
+        let sandbox = Sandbox::new("lnk-safe-rm");
+        let outside = sandbox.root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        common::symlink_dir(&outside, sandbox.home_path("out"));
+        track_legacy(&sandbox, "out/file", &sandbox.home_path("out/file"));
+
+        if force {
+            sandbox.ok(&["rm", "--force", "out/file"]);
+            assert!(fs::symlink_metadata(outside.join("file")).is_err());
+        } else {
+            sandbox.ok(&["rm", "out/file"]);
+            assert_regular_file(&outside.join("file"), "data\n");
+        }
+        assert_force_removed(&sandbox, "out/file");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_outside_home_never_takes_an_entry_that_home_uses() {
+    let sandbox = Sandbox::new("lnk-safe-rm");
+    let file = sandbox.root.join("outside/app.conf");
+    let name = root_stripped(&file);
+    let home_link = sandbox.home_path(name);
+    let stored = track_legacy(&sandbox, name, &home_link);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    common::symlink_file(&stored, &file);
+
+    for args in [
+        &["rm", "--force", file.to_str().unwrap()][..],
+        &["rm", file.to_str().unwrap()],
+    ] {
+        let text = sandbox.fail(args);
+
+        assert!(text.contains("home directory"), "{args:?}: {text}");
+        assert!(is_symlink(&file), "{args:?}");
+        assert!(is_symlink(&home_link), "{args:?}");
+        assert_regular_file(&stored, "data\n");
+        assert_eq!(sandbox.index(".lnk"), format!("{name}\n"));
+        assert_eq!(sandbox.status(), "");
     }
 }

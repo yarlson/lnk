@@ -38,7 +38,7 @@ Conventions and invariants that are enforced by code or test, not aspirational s
 
 ## Data safety
 
-- `add` and `rm` only accept paths inside the home directory, with symlinked parents resolved. Anything else is a filesystem error.
+- `add` and `rm` only accept paths inside the home directory, with symlinked parents resolved. Anything else is a filesystem error. The one exception: `rm` also removes [entries the Go version created](flows/add-remove.md#entries-from-the-go-version) for other paths.
 - No command follows a symlink inside the repository to reach a stored file. `pull` and `doctor` do not write through a symlink that leaves the home directory.
 - Nothing is deleted before its replacement exists: clone goes to a temporary sibling first, and a cross-filesystem move copies before it removes.
 - `rm --force`, `pull` and `doctor` never remove or overwrite the lnk repository or a parent of it.

@@ -39,7 +39,7 @@ Output displays all files using `display_source_path`, which renders paths as ho
 
 `MutationService::remove`:
 
-1. Compute the home-relative path and confirm it is in the index (else `ErrorKind::NotManaged`).
+1. Compute the home-relative path and confirm it is in the index (else `ErrorKind::NotManaged`). For paths that leave home, see [entries from the Go version](#entries-from-the-go-version).
 2. Confirm the path is a symlink to the expected stored file.
 3. Confirm the stored file exists. Nothing has changed up to here.
 4. Remove the symlink.
@@ -58,3 +58,7 @@ Output displays the removal summary and confirms the original file was restored.
 `MutationService::remove_force` is for cases where the symlink is already gone. It removes the home path only if it is a symlink to the expected file; anything else is kept and reported. It then drops the index entry, commits `lnk: force removed <basename>`, and deletes the stored copy. If the commit fails, the symlink, index entry and git index are restored.
 
 Output explicitly states "Tracking cleanup only — no file was restored to your home directory". When `--host` is set, the host name is included in the message.
+
+## Entries from the Go version
+
+The Go version also added paths outside the home directory, and indexed them by the absolute path without the leading `/`. It indexed a path below a symlinked parent that leaves home by its home-relative name. When the home-directory check rejects a `rm` or `rm --force` argument, lnk looks that name up in the active index. If it is not tracked, the check's error stands. It also stands for an outside path when `~/<name>` is lnk's link to the stored copy, because the entry is then in use there. Windows has no outside-home names.

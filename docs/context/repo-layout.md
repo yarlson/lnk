@@ -22,7 +22,7 @@ The repo path itself doubles as the storage root for **common** items. There is 
 ## Index file format (`.lnk` / `.lnk.<host>`)
 
 - Plain text, UTF-8, one path per line, newline-terminated. Spaces are part of the name; only a trailing `\r` is dropped on read. Names with line breaks are refused. `/` is the separator on every platform.
-- Each entry is a path relative to the user's home directory (e.g. `.vimrc`, `.config/nvim/init.lua`). Paths outside `$HOME` cannot be managed.
+- Each entry is a path relative to the user's home directory (e.g. `.vimrc`, `.config/nvim/init.lua`). Paths outside `$HOME` cannot be added. An index from the Go version can still list them, and [`lnk rm` removes them](flows/add-remove.md#entries-from-the-go-version).
 - The list is sorted on every write; duplicates are deduplicated on add. Empty lines are tolerated on read but not produced.
 - An empty index file (after removing the last entry) is written as zero bytes (no trailing newline).
 - The same relative path can appear in `.lnk` and in any number of `.lnk.<host>` files independently — common and host scopes are not merged.

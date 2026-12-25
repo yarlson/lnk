@@ -7,7 +7,7 @@
 - **host storage path** — directory inside the repo where host-specific managed items are stored. For host `H`, this is `<repo>/H.lnk/`. For the common configuration, it is the repo root itself.
 - **common configuration** — managed items shared across all machines, indexed by `.lnk` and stored at the repo root.
 - **host-specific configuration** — managed items scoped to a named host, indexed by `.lnk.<host>` and stored under `<host>.lnk/`. A host name is supplied with `--host`/`-H`, is opaque to lnk, and must be usable as a file name (see [repo-layout](repo-layout.md#hostname-discovery)).
-- **relative path** — the home-relative path used both as the index entry and as the path under host storage. Paths outside `$HOME` cannot be managed.
+- **relative path** — the home-relative path used both as the index entry and as the path under host storage. Paths outside `$HOME` cannot be added (see [entries from the Go version](flows/add-remove.md#entries-from-the-go-version)).
 - **lnk repository** — a Git repository that has no commits, has only commit subjects that begin with `lnk:`, or has a `.lnk` / `.lnk.<host>` file. This is how `lnk init` decides an existing Git directory is safe to adopt vs. error.
 - **lnk-style commit** — a commit whose message starts with `lnk:` (e.g., `lnk: added .vimrc`, `lnk: removed .bashrc`, `lnk: cleaned 2 invalid entries`).
 - **bootstrap script** — `bootstrap.sh` at the repo path. Runs automatically after `lnk init -r <url>` unless `--no-bootstrap`, and on demand via `lnk bootstrap`.

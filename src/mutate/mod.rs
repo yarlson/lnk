@@ -42,6 +42,7 @@ pub struct AddInfo {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct RemoveInfo {
     pub source: PathBuf,
+    pub storage_path: PathBuf,
     pub leftover: Option<PathBuf>,
 }
 

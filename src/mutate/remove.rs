@@ -1,10 +1,14 @@
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use super::{ForceRemoveInfo, MutationService, RemoveInfo, basename, relative_string};
 use crate::{
     error::{LnkError, Result},
     fs::{EntryKind, FileSystem, SymlinkSnapshot, SymlinkStatus, discard, physical_location},
-    paths::HostScope,
+    paths::{HostScope, ManagedPathContext},
     rollback::Rollback,
     tracker::is_layout_path,
 };
@@ -77,6 +81,7 @@ impl MutationService {
         self.prune_storage(&item.storage_path);
         Ok(RemoveInfo {
             source: item.source,
+            storage_path: item.storage_path,
             leftover: moved.leftover(),
         })
     }
@@ -137,9 +142,15 @@ impl MutationService {
     fn tracked_item(&self, path: &str) -> Result<TrackedItem> {
         let ctx = self.path_context()?;
         let source = ctx.absolute_path(path)?;
-        let relative = relative_string(&ctx.relative_path_for(&source)?)?;
+        let (relative, rejection) = match ctx.relative_path_for(&source) {
+            Ok(relative) => (relative_string(&relative)?, None),
+            Err(err) => match legacy_name(&ctx, &source) {
+                Some(name) => (name, Some(err)),
+                None => return Err(err),
+            },
+        };
         if !self.tracker.managed_items()?.contains(&relative) {
-            return Err(LnkError::not_managed(relative));
+            return Err(rejection.unwrap_or_else(|| LnkError::not_managed(relative)));
         }
         if self.is_repository_metadata(&relative) {
             return Err(
@@ -149,6 +160,14 @@ impl MutationService {
             );
         }
         let storage_path = self.tracker.confined_storage_path(&relative)?;
+        // The name of an outside path can also be an entry that `~/<name>` still uses.
+        if let Some(err) = rejection
+            && ctx.relative_name_for(&source).is_err()
+            && FileSystem::symlink_status(ctx.home_dir.join(&relative), &storage_path)?
+                == SymlinkStatus::Valid
+        {
+            return Err(err);
+        }
         Ok(TrackedItem {
             source,
             relative,
@@ -196,4 +215,15 @@ impl MutationService {
         }
         Ok(())
     }
+}
+
+/// The index name that the Go version gave a path that `add` now rejects.
+fn legacy_name(ctx: &ManagedPathContext, source: &Path) -> Option<String> {
+    let name = match ctx.relative_name_for(source) {
+        Ok(name) => name,
+        // Matches nothing on Windows: Go kept the drive letter, so it could not store such a path.
+        Err(_) if source != ctx.home_dir => source.strip_prefix("/").ok()?.to_path_buf(),
+        Err(_) => return None,
+    };
+    relative_string(&name).ok()
 }
