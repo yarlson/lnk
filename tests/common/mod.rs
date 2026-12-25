@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -35,7 +37,6 @@ impl Drop for TestDir {
     }
 }
 
-#[allow(dead_code)]
 pub fn run_lnk(repo_path: &Path, args: &[&str]) -> Output {
     lnk_command(repo_path, args)
         .env("NO_COLOR", "1")
@@ -43,7 +44,6 @@ pub fn run_lnk(repo_path: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-#[allow(dead_code)]
 pub fn run_lnk_with_home(repo_path: &Path, home: &Path, args: &[&str]) -> Output {
     lnk_command(repo_path, args)
         .env("LNK_HOME", repo_path)
@@ -71,7 +71,6 @@ pub fn assert_success(output: &Output) {
     );
 }
 
-#[allow(dead_code)]
 pub fn assert_failure(output: &Output) {
     assert!(
         !output.status.success(),
@@ -102,14 +101,12 @@ pub fn git_output(dir: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-#[allow(dead_code)]
 pub fn git_stdout(dir: &Path, args: &[&str]) -> String {
     let output = git_output(dir, args);
     assert_success(&output);
     output_text(&output.stdout)
 }
 
-#[allow(dead_code)]
 pub fn seed_repo(root: &TestDir, name: &str, files: &[(&str, &str)]) -> PathBuf {
     let repo = root.join(name);
     fs::create_dir_all(&repo).unwrap();
@@ -126,6 +123,116 @@ pub fn seed_repo(root: &TestDir, name: &str, files: &[(&str, &str)]) -> PathBuf 
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-m", "lnk: seed"]);
     repo
+}
+
+/// An initialised lnk repository and an empty home directory inside one temp root.
+pub struct Sandbox {
+    pub root: TestDir,
+    pub repo: PathBuf,
+    pub home: PathBuf,
+}
+
+impl Sandbox {
+    pub fn new(prefix: &str) -> Self {
+        let root = TestDir::new(prefix);
+        let repo = root.join("lnk");
+        let home = root.join("home");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        configure_git(&repo);
+        Self { root, repo, home }
+    }
+
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = lnk_command(&self.repo, args);
+        command
+            .current_dir(&self.home)
+            .env("HOME", &self.home)
+            .env("PWD", &self.home)
+            .env("NO_COLOR", "1");
+        command
+    }
+
+    pub fn lnk(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// Runs lnk, requires success and returns the combined output.
+    pub fn ok(&self, args: &[&str]) -> String {
+        let output = self.lnk(args);
+        assert_success(&output);
+        combined_output(&output)
+    }
+
+    /// Runs lnk, requires failure and returns the combined output.
+    pub fn fail(&self, args: &[&str]) -> String {
+        let output = self.lnk(args);
+        assert_failure(&output);
+        combined_output(&output)
+    }
+
+    pub fn write(&self, relative: &str, content: &str) -> PathBuf {
+        write_file(&self.home, relative, content)
+    }
+
+    pub fn home_path(&self, relative: &str) -> PathBuf {
+        self.home.join(relative)
+    }
+
+    pub fn index(&self, name: &str) -> String {
+        fs::read_to_string(self.repo.join(name)).unwrap_or_default()
+    }
+
+    pub fn status(&self) -> String {
+        git_stdout(&self.repo, &["status", "--porcelain"])
+    }
+}
+
+pub fn configure_git(repo: &Path) {
+    git(repo, &["config", "user.name", "Lnk Test"]);
+    git(repo, &["config", "user.email", "lnk@test.invalid"]);
+    git(repo, &["config", "core.autocrlf", "false"]);
+}
+
+pub fn write_file(base: &Path, relative: &str, content: &str) -> PathBuf {
+    let path = base.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, content).unwrap();
+    path
+}
+
+pub fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
+
+pub fn assert_regular_file(path: &Path, content: &str) {
+    let metadata = fs::symlink_metadata(path).unwrap();
+    assert!(
+        metadata.file_type().is_file(),
+        "{} is not a regular file",
+        path.display()
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), content);
+}
+
+#[cfg(unix)]
+pub fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+pub fn install_failing_pre_commit_hook(repo: &Path) {
+    let hook = repo.join(".git/hooks/pre-commit");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    set_mode(&hook, 0o755);
+}
+
+#[cfg(unix)]
+pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+    std::os::unix::fs::symlink(target, link).unwrap();
 }
 
 fn output_text(bytes: &[u8]) -> String {

@@ -21,8 +21,8 @@ The repo path itself doubles as the storage root for **common** items. There is 
 
 ## Index file format (`.lnk` / `.lnk.<host>`)
 
-- Plain text, UTF-8, one path per line, newline-terminated.
-- Each entry is a path relative to the user's home directory (e.g. `.vimrc`, `.config/nvim/init.lua`). Paths outside `$HOME` are stored with the leading `/` stripped.
+- Plain text, UTF-8, one path per line, newline-terminated. Spaces are part of the name; only a trailing `\r` is dropped on read. Names with line breaks are refused. `/` is the separator on every platform.
+- Each entry is a path relative to the user's home directory (e.g. `.vimrc`, `.config/nvim/init.lua`). Paths outside `$HOME` cannot be managed.
 - The list is sorted on every write; duplicates are deduplicated on add. Empty lines are tolerated on read but not produced.
 - An empty index file (after removing the last entry) is written as zero bytes (no trailing newline).
 - The same relative path can appear in `.lnk` and in any number of `.lnk.<host>` files independently — common and host scopes are not merged.
@@ -47,15 +47,23 @@ The index file is staged as `.lnk` or `.lnk.<host>`.
 
 ## Hostname discovery
 
-- `HostName::current()` shells out to `hostname`. The CLI does not call this implicitly — `--host` is an opaque user-supplied host label and must not contain path separators. Users typically run `lnk pull --host $(hostname)` after `lnk pull` on a fresh machine.
-- `init::host_configs` enumerates hosts by listing `.lnk.*` files at the repo root (used by `lnk list --all` and `lnk init -r` for host-specific next-step hints).
+- lnk does not discover the hostname. `--host` is an opaque user-supplied host label; it must not be empty or contain path separators. Users typically run `lnk pull --host $(hostname)` after `lnk pull` on a fresh machine.
+- `tracker::host_configs` enumerates hosts from the `.lnk.*` files at the repo root, skipping directories and editor swap or backup files (used by `lnk list --all` and `lnk init -r`).
+
+## Reserved names
+
+`add` refuses `.git` in any scope. In the common scope it also refuses `.lnk`, `.lnk.*`, `*.lnk` at the top level, and `~/bootstrap.sh`, because they would collide with the repository layout.
 
 ## Repo-detection rules
 
 `Git::is_lnk_repository` decides whether an existing `.git` directory is safe to adopt during `lnk init`:
 
-- No commits → treated as lnk-compatible (fresh repo).
-- All commit subjects start with `lnk:` → treated as an lnk repo.
-- Any commit subject without the `lnk:` prefix → not an lnk repo; `lnk init` errors with `ErrorKind::GitRepoExists`.
+A repository is adopted if any of these is true:
 
-`InitService::has_user_content` uses a different rule: it checks whether the directory contains `.lnk` or any `.lnk.*` file. This is the gate for `lnk init -r <url>` against a non-empty repo path; `--force` overrides it.
+- It has no commits.
+- Every commit subject starts with `lnk:`.
+- It has a `.lnk` or `.lnk.<host>` file.
+
+Otherwise `lnk init` errors with `ErrorKind::GitRepoExists`.
+
+`lnk init -r <url>` has a stricter rule: `InitService::has_existing_content` refuses a repo path that is a file, a symlink, or a directory with any entry, unless `--force`.

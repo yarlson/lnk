@@ -32,6 +32,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Installer syntax check
+        run: bash -n install.sh
+
       - name: Set up Rust
         run: |
           rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal

@@ -1,7 +1,7 @@
 # Variables
 BINARY_NAME=lnk
 INSTALL_DIR=/usr/local/bin
-RUST_TARGET_DIR=target/release
+RUST_TARGET_DIR=$(or $(CARGO_TARGET_DIR),target)/release
 CARGO_ZIGBUILD_VERSION=0.22.3
 
 # Colors for pretty output
@@ -93,7 +93,7 @@ rust-test:
 ## rust-build: Build Rust release binary
 rust-build:
 	@echo "$(BLUE)Building Rust release binary...$(NC)"
-	@cargo build --release
+	@LNK_VERSION="$${LNK_VERSION:-$$(git describe --tags --always --dirty 2>/dev/null || echo 0.9.1)}" cargo build --release
 	@echo "$(GREEN)✓ Rust release build complete: $(RUST_TARGET_DIR)/$(BINARY_NAME)$(NC)"
 
 ## rust-check: Run all Rust checks

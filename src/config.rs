@@ -80,14 +80,8 @@ pub struct CliSettings {
 impl CliSettings {
     pub fn from_flags(flags: CliFlagValues<'_>) -> Result<Self> {
         let color_mode = ColorMode::parse(flags.colors)?;
-        let emoji_mode = if flags.no_emoji {
-            EmojiMode::Disabled
-        } else {
-            EmojiMode::Enabled
-        };
-
         Ok(Self {
-            config: CliConfig::new(color_mode, emoji_mode),
+            config: CliConfig::new(color_mode, flags.emoji),
             quiet: flags.quiet,
         })
     }
@@ -96,7 +90,7 @@ impl CliSettings {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct CliFlagValues<'a> {
     pub colors: &'a str,
-    pub no_emoji: bool,
+    pub emoji: EmojiMode,
     pub quiet: bool,
 }
 
@@ -132,7 +126,7 @@ mod tests {
     fn settings_keep_quiet_out_of_output_style() {
         let settings = CliSettings::from_flags(CliFlagValues {
             colors: "always",
-            no_emoji: true,
+            emoji: EmojiMode::Disabled,
             quiet: true,
         })
         .unwrap();

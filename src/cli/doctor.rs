@@ -1,16 +1,19 @@
+use std::io::Write;
+
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
+use super::render;
 use crate::{
     config::CliSettings,
     doctor::{DoctorResult, DoctorService},
     error::Result,
     output,
-    paths::{HostName, HostScope, RepoPath},
+    paths::{HostScope, RepoPath},
 };
 
 pub(super) fn command() -> Command {
     Command::new("doctor")
-        .about("find and fix repository health issues")
+        .about("🩺 find and fix repository health issues")
         .disable_help_subcommand(true)
         .arg_required_else_help(false)
         .arg(
@@ -36,158 +39,136 @@ pub(super) fn execute(
     style: output::OutputStyle,
 ) -> Result<()> {
     let repo_path = RepoPath::from_env();
-    let host = matches.get_one::<String>("host").map(String::as_str);
-    let service = DoctorService::new(repo_path, host_scope_or_common(host)?);
-    let result = if matches.get_flag("dry-run") {
+    let scope = super::host_scope(matches)?;
+    let service = DoctorService::new(repo_path, scope.clone());
+    let dry_run = matches.get_flag("dry-run");
+    let result = if dry_run {
         service.preview()?
     } else {
         service.fix()?
     };
 
     let mut writer = output::Writer::new(std::io::stdout(), style, settings.quiet);
-    if matches.get_flag("dry-run") {
-        write_preview(&mut writer, host, &result);
+    if dry_run {
+        write_preview(&mut writer, &scope, &result);
     } else {
-        write_fix_result(&mut writer, host, &result);
+        write_fix_result(&mut writer, &scope, &result);
     }
     super::output_result(&writer)
 }
 
-fn host_scope_or_common(host: Option<&str>) -> Result<HostScope> {
-    match host {
-        Some(host) if !host.is_empty() => Ok(HostScope::Host(HostName::new(host)?)),
-        _ => Ok(HostScope::Common),
-    }
-}
-
-fn write_preview<W: std::io::Write>(
+fn write_preview<W: Write>(
     writer: &mut output::Writer<W>,
-    host: Option<&str>,
+    scope: &HostScope,
     result: &DoctorResult,
 ) {
-    write_heading(writer, host, "Doctor dry run");
+    write_heading(writer, scope, "Doctor dry run", "🔍");
     if !result.has_issues() {
-        writer.write_str("   No issues found\n");
-        return;
-    }
-
-    write_issue_sections(writer, result);
-    writer.write_str("\n   Run lnk doctor without --dry-run to repair issues\n");
-}
-
-fn write_fix_result<W: std::io::Write>(
-    writer: &mut output::Writer<W>,
-    host: Option<&str>,
-    result: &DoctorResult,
-) {
-    write_heading(writer, host, "Doctor repaired repository health");
-    if !result.has_issues() {
-        writer.write_str("   No issues found\n");
+        write_healthy(writer);
         return;
     }
 
     if !result.broken_symlinks.is_empty() {
-        writer
-            .write_str("   ")
-            .writeln(output::Message::new(format!(
-                "Repaired {} {}:",
-                result.broken_symlinks.len(),
-                symlink_noun(result.broken_symlinks.len())
-            )));
-        write_items(writer, &result.broken_symlinks);
-        write_backup_notice(writer, &result.backed_up);
+        let title = format!(
+            "Broken {}:",
+            render::plural(result.broken_symlinks.len(), "symlink", "symlinks")
+        );
+        write_section(writer, &title, "🔗", &result.broken_symlinks);
     }
-
     if !result.invalid_entries.is_empty() {
-        if !result.broken_symlinks.is_empty() {
-            writer.write_str("\n");
-        }
-        writer
-            .write_str("   ")
-            .writeln(output::Message::new(format!(
-                "Removed {} invalid {}:",
-                result.invalid_entries.len(),
-                entry_noun(result.invalid_entries.len())
-            )));
-        write_items(writer, &result.invalid_entries);
+        let title = format!(
+            "Invalid {}:",
+            render::plural(result.invalid_entries.len(), "entry", "entries")
+        );
+        write_section(writer, &title, "🗑️", &result.invalid_entries);
     }
-
-    writer.write_str("\n   Run lnk push to sync repairs\n");
+    write_unsafe_entries(writer, result);
+    writer.write_str("\n").writeln(output::info(
+        "Run lnk doctor without --dry-run to repair issues",
+    ));
 }
 
-fn write_heading<W: std::io::Write>(
+fn write_fix_result<W: Write>(
     writer: &mut output::Writer<W>,
-    host: Option<&str>,
-    text: &str,
+    scope: &HostScope,
+    result: &DoctorResult,
 ) {
-    match host {
-        Some(host) => writer.writeln(output::Message::new(format!("{text} (host: {host})"))),
-        None => writer.writeln(output::Message::new(text)),
+    let repaired = result.broken_symlinks.len() + result.invalid_entries.len();
+    let heading = if result.has_issues() && repaired == 0 {
+        "Doctor could not repair the repository"
+    } else {
+        "Doctor repaired repository health"
     };
-}
-
-fn write_issue_sections<W: std::io::Write>(writer: &mut output::Writer<W>, result: &DoctorResult) {
-    if !result.broken_symlinks.is_empty() {
-        writer
-            .write_str("   ")
-            .writeln(output::Message::new(format!(
-                "Broken {}:",
-                symlink_noun(result.broken_symlinks.len())
-            )));
-        write_items(writer, &result.broken_symlinks);
-    }
-
-    if !result.invalid_entries.is_empty() {
-        if !result.broken_symlinks.is_empty() {
-            writer.write_str("\n");
-        }
-        writer
-            .write_str("   ")
-            .writeln(output::Message::new(format!(
-                "Invalid {}:",
-                entry_noun(result.invalid_entries.len())
-            )));
-        write_items(writer, &result.invalid_entries);
-    }
-}
-
-fn write_items<W: std::io::Write>(writer: &mut output::Writer<W>, items: &[String]) {
-    for item in items {
-        writer
-            .write_str("      ")
-            .writeln(output::Message::new(item));
-    }
-}
-
-fn write_backup_notice<W: std::io::Write>(writer: &mut output::Writer<W>, items: &[String]) {
-    if items.is_empty() {
+    write_heading(writer, scope, heading, "🩺");
+    if !result.has_issues() {
+        write_healthy(writer);
         return;
     }
+
+    if !result.broken_symlinks.is_empty() {
+        let count = result.broken_symlinks.len();
+        let title = format!(
+            "Repaired {count} {}:",
+            render::plural(count, "symlink", "symlinks")
+        );
+        write_section(writer, &title, "🔗", &result.broken_symlinks);
+        render::backup_notice(writer, &result.backed_up);
+    }
+    if !result.invalid_entries.is_empty() {
+        let count = result.invalid_entries.len();
+        let title = format!(
+            "Removed {count} invalid {}:",
+            render::plural(count, "entry", "entries")
+        );
+        write_section(writer, &title, "🗑️", &result.invalid_entries);
+    }
+    write_unsafe_entries(writer, result);
+
+    if repaired > 0 {
+        writer
+            .write_str("\n")
+            .write(output::info("Run "))
+            .write(output::bold("lnk push"))
+            .write_str(" to sync repairs\n");
+    }
+}
+
+fn write_healthy<W: Write>(writer: &mut output::Writer<W>) {
+    writer
+        .write_str("   ")
+        .writeln(output::success("Repository is healthy"))
+        .write_str("   ")
+        .writeln(output::Message::new("No issues found").emoji("📋"));
+}
+
+fn write_unsafe_entries<W: Write>(writer: &mut output::Writer<W>, result: &DoctorResult) {
+    if !result.unsafe_entries.is_empty() {
+        write_section(
+            writer,
+            "Refused to repair entries that overlap the lnk repository:",
+            "⚠️",
+            &result.unsafe_entries,
+        );
+    }
+}
+
+fn write_heading<W: Write>(
+    writer: &mut output::Writer<W>,
+    scope: &HostScope,
+    text: &str,
+    emoji: &'static str,
+) {
+    writer.writeln(output::bold(format!("{text}{}", render::host_suffix(scope))).emoji(emoji));
+}
+
+fn write_section<W: Write>(
+    writer: &mut output::Writer<W>,
+    title: &str,
+    emoji: &'static str,
+    items: &[String],
+) {
     writer
         .write_str("\n   ")
-        .writeln(output::Message::new(format!(
-            "Backed up {} existing {} to .lnk-backup:",
-            items.len(),
-            file_noun(items.len())
-        )));
-    for item in items {
-        writer
-            .write_str("      ~/")
-            .write_str(item)
-            .write_str(" -> ~/")
-            .write_str(item)
-            .write_str(".lnk-backup\n");
-    }
-}
-
-fn symlink_noun(count: usize) -> &'static str {
-    if count == 1 { "symlink" } else { "symlinks" }
-}
-
-fn entry_noun(count: usize) -> &'static str {
-    if count == 1 { "entry" } else { "entries" }
-}
-
-fn file_noun(count: usize) -> &'static str {
-    if count == 1 { "file" } else { "files" }
+        .writeln(output::bold(title).emoji(emoji));
+    render::items(writer, "      ", items, |item| output::Message::new(item));
 }

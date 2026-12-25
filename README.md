@@ -18,9 +18,16 @@ lnk push "done"                                # commit & push
 curl -sSL https://raw.githubusercontent.com/yarlson/lnk/main/install.sh | bash
 ```
 
+The script installs to `/usr/local/bin`. It uses `sudo` only when that directory is not writable. Set `INSTALL_DIR` to install elsewhere:
+
+```bash
+curl -sSL https://raw.githubusercontent.com/yarlson/lnk/main/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
+```
+
 Or with Homebrew:
 
 ```bash
+brew tap yarlson/lnk
 brew install lnk
 ```
 
@@ -60,6 +67,8 @@ lnk add --host laptop ~/.ssh/config       # host-specific
 lnk add --dry-run ~/.tmux.conf            # preview first
 ```
 
+`lnk add` only takes files and directories inside your home directory. It refuses symlinks, the home directory itself, the lnk repository and its parents, and a directory that contains a Git repository. `--recursive` skips symlinks and `.git`.
+
 ### Sync
 
 ```bash
@@ -81,7 +90,7 @@ lnk rm ~/.vimrc                           # moves file back, removes symlink
 lnk rm --force ~/.bashrc                  # tracking cleanup only (no file restoration)
 ```
 
-`--force` is for cleanup when the symlink is already gone (e.g., you deleted it manually). It removes the entry from `.lnk` and the stored file from the repo, but does **not** restore anything to your home directory. Use normal `lnk rm` for a full removal with restoration.
+`--force` is for cleanup when the symlink is already gone (e.g., you deleted it manually). It removes the entry from `.lnk` and the stored file from the repo, but does **not** restore anything to your home directory. It leaves a regular file, or a link that lnk did not make, where it is. Use normal `lnk rm` for a full removal with restoration.
 
 ### List
 
@@ -109,6 +118,8 @@ lnk init -r <url> --no-bootstrap          # skip auto-bootstrap
 lnk bootstrap                             # run manually
 ```
 
+The script runs through `bash`, so it does not need the executable bit. With `--quiet`, its output is discarded.
+
 ## New machine setup
 
 ```bash
@@ -118,6 +129,8 @@ lnk pull --host $(hostname)
 ```
 
 That's it. Bootstrap runs automatically, symlinks get restored, you're working.
+
+`lnk init -r` does not replace a repository directory that already has content. `--force` replaces it, and only after the clone succeeds.
 
 ## Commands
 

@@ -1,7 +1,9 @@
 use std::{fs, path::Path, time::Duration};
 
-use super::{Git, GitTimeouts};
-use crate::{error::ErrorKind, test_support::TestDir};
+#[cfg(unix)]
+use super::command;
+use super::{DiffColor, Git, GitTimeouts};
+use crate::{error::ErrorKind, fs::EntryKind, test_support::TestDir};
 
 fn init_repo(path: &Path) -> Git {
     fs::create_dir_all(path).unwrap();
@@ -16,24 +18,68 @@ fn init_creates_main_branch_repository() {
     let git = init_repo(repo.path());
 
     assert!(git.is_git_repository());
-    assert!(git.is_lnk_repository());
+    assert!(git.is_lnk_repository().unwrap());
 }
 
 #[test]
-fn lnk_repository_detection_rejects_non_lnk_commit_subjects() {
+fn lnk_repository_detection_uses_commit_subjects_without_an_index() {
     let repo = TestDir::new("lnk-git");
     let git = init_repo(repo.path());
-    fs::write(repo.join(".lnk"), ".bashrc\n").unwrap();
-    git.add(".lnk").unwrap();
+    fs::write(repo.join(".bashrc"), "one\n").unwrap();
+    git.add(".bashrc").unwrap();
     git.commit("lnk: added .bashrc").unwrap();
 
-    assert!(git.is_lnk_repository());
+    assert!(git.is_lnk_repository().unwrap());
 
     fs::write(repo.join("notes"), "manual").unwrap();
     git.add("notes").unwrap();
     git.commit("manual change").unwrap();
 
-    assert!(!git.is_lnk_repository());
+    assert!(!git.is_lnk_repository().unwrap());
+}
+
+#[test]
+fn lnk_repository_detection_accepts_any_index_file_despite_custom_commits() {
+    for index in [".lnk", ".lnk.work"] {
+        let repo = TestDir::new("lnk-git");
+        let git = init_repo(repo.path());
+        fs::write(repo.join(index), ".bashrc\n").unwrap();
+        git.add(index).unwrap();
+        git.commit("updated vim config").unwrap();
+
+        assert!(git.is_lnk_repository().unwrap(), "{index}");
+    }
+}
+
+#[test]
+fn unreadable_git_directory_is_an_error_not_an_unborn_branch() {
+    let repo = TestDir::new("lnk-git");
+    fs::create_dir(repo.join(".git")).unwrap();
+
+    assert!(Git::new(repo.path()).commits().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn timeout_returns_even_when_a_grandchild_holds_the_pipes() {
+    let repo = TestDir::new("lnk-git");
+    init_repo(repo.path());
+    let timeouts = GitTimeouts {
+        short: Duration::from_millis(300),
+        long: Duration::from_millis(300),
+    };
+    let started = std::time::Instant::now();
+
+    let err = command::run_git_raw(
+        repo.path(),
+        timeouts,
+        command::TimeoutKind::Short,
+        &["-c", "alias.stall=!sleep 8", "stall"],
+    )
+    .unwrap_err();
+
+    assert_eq!(err.kind(), &ErrorKind::GitTimeout);
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
@@ -103,7 +149,8 @@ fn status_diff_add_and_commit_use_real_git_repo() {
     fs::write(repo.join(".bashrc"), "two\n").unwrap();
 
     assert!(git.has_diff().unwrap());
-    assert!(git.diff(false).unwrap().contains("-one"));
+    let patch = git.diff(DiffColor::Never).unwrap();
+    assert!(String::from_utf8_lossy(&patch).contains("-one"));
 
     let dirty = git.status().unwrap();
     assert_eq!(dirty.ahead, 1);
@@ -141,21 +188,9 @@ fn add_and_remove_treat_dash_prefixed_names_as_paths() {
     git.commit("lnk: added --profile").unwrap();
     assert_eq!(git.commits().unwrap(), vec!["lnk: added --profile"]);
 
-    git.remove("--profile").unwrap();
+    git.remove("--profile", EntryKind::File).unwrap();
     git.commit("lnk: removed --profile").unwrap();
     assert_eq!(git.commits().unwrap()[0], "lnk: removed --profile");
-}
-
-#[test]
-fn clone_treats_dash_prefixed_url_as_repo_argument() {
-    let parent = TestDir::new("lnk-git");
-    let source = parent.join("-source");
-    let dest = parent.join("dest");
-    init_repo(&source);
-
-    Git::new(&dest).clone_repo("-source").unwrap();
-
-    assert!(dest.join(".git").exists());
 }
 
 #[test]

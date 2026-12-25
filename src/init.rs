@@ -1,9 +1,10 @@
-use std::{fs, path::Path};
+use std::{fs, path::PathBuf};
 
 use crate::{
     error::{LnkError, Result},
     git::Git,
     paths::RepoPath,
+    tracker,
 };
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -20,8 +21,13 @@ pub struct InitOptions<'a> {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum InitOutcome {
-    Local { adopted_existing: bool },
-    Remote { host_configs: Vec<String> },
+    Local {
+        adopted_existing: bool,
+    },
+    Remote {
+        host_configs: Vec<String>,
+        leftover_backup: Option<PathBuf>,
+    },
 }
 
 impl InitService {
@@ -39,8 +45,24 @@ impl InitService {
         }
     }
 
-    pub fn has_user_content(&self) -> bool {
-        has_user_content(self.repo_path.as_path())
+    /// Whether cloning would replace something: a file, a symlink or a
+    /// directory with any entry. An unreadable path is an error, not "empty".
+    pub fn has_existing_content(&self) -> Result<bool> {
+        let path = self.repo_path.as_path();
+        let failed = |err: std::io::Error| {
+            LnkError::filesystem(format!("failed to inspect lnk directory: {err}")).with_path(path)
+        };
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_dir() => fs::read_dir(path)
+                .map_err(failed)?
+                .next()
+                .transpose()
+                .map(|entry| entry.is_some())
+                .map_err(failed),
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(failed(err)),
+        }
     }
 
     fn init_local(&self) -> Result<InitOutcome> {
@@ -50,7 +72,7 @@ impl InitService {
         })?;
 
         if self.git.is_git_repository() {
-            if self.git.is_lnk_repository() {
+            if self.git.is_lnk_repository()? {
                 return Ok(InitOutcome::Local {
                     adopted_existing: true,
                 });
@@ -66,69 +88,31 @@ impl InitService {
     }
 
     fn clone_remote(&self, remote_url: &str, force: bool) -> Result<InitOutcome> {
-        if self.has_user_content() && !force {
-            return Err(LnkError::managed_files_exist(self.repo_path.as_path()));
+        let path = self.repo_path.as_path();
+        if !force && self.has_existing_content()? {
+            // Only the message differs: both outcomes refuse.
+            return Err(if tracker::has_index_file(path).unwrap_or(false) {
+                LnkError::managed_files_exist(path)
+            } else {
+                LnkError::repo_not_empty(path)
+            });
         }
 
-        self.git.clone_repo(remote_url)?;
+        let outcome = self.git.clone_repo(remote_url)?;
 
         Ok(InitOutcome::Remote {
-            host_configs: self.host_configs().unwrap_or_default(),
+            // The clone succeeded; host names only feed the next-step hints.
+            host_configs: tracker::host_configs(path).unwrap_or_default(),
+            leftover_backup: outcome.leftover_backup,
         })
     }
-
-    fn host_configs(&self) -> Result<Vec<String>> {
-        host_configs(self.repo_path.as_path())
-    }
-}
-
-pub fn host_configs(repo_path: &Path) -> Result<Vec<String>> {
-    let entries = match fs::read_dir(repo_path) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => {
-            return Err(
-                LnkError::filesystem(format!("failed to read lnk directory: {err}"))
-                    .with_path(repo_path),
-            );
-        }
-    };
-
-    let mut hosts = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|err| {
-            LnkError::filesystem(format!("failed to read lnk directory entry: {err}"))
-                .with_path(repo_path)
-        })?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if let Some(host) = name.strip_prefix(".lnk.")
-            && !host.is_empty()
-        {
-            hosts.push(host.to_owned());
-        }
-    }
-    hosts.sort();
-    Ok(hosts)
-}
-
-fn has_user_content(repo_path: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(repo_path) else {
-        return false;
-    };
-
-    entries.filter_map(|entry| entry.ok()).any(|entry| {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        name == ".lnk" || name.starts_with(".lnk.")
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
-    use super::{InitOptions, InitOutcome, InitService, host_configs};
+    use super::{InitOptions, InitOutcome, InitService};
     use crate::{
         error::ErrorKind,
         git::Git,
@@ -203,19 +187,6 @@ mod tests {
         assert_eq!(
             err.suggestion(),
             Some("use 'lnk pull' to update from remote instead of 'lnk init -r'")
-        );
-    }
-
-    #[test]
-    fn host_config_discovery_sorts_lnk_host_files() {
-        let dir = TestDir::new("lnk-init");
-        fs::write(dir.join(".lnk.work"), "").unwrap();
-        fs::write(dir.join(".lnk"), "").unwrap();
-        fs::write(dir.join(".lnk.laptop"), "").unwrap();
-
-        assert_eq!(
-            host_configs(dir.path()).unwrap(),
-            vec!["laptop".to_owned(), "work".to_owned()]
         );
     }
 }

@@ -2,17 +2,34 @@ use std::io::{self, Write};
 
 use crate::error::LnkError;
 
-pub const SHORT_ABOUT: &str = "Dotfiles, linked. No fluff.";
+pub const SHORT_ABOUT: &str = "🔗 Dotfiles, linked. No fluff.";
 
 pub const LONG_ABOUT: &str = "\
-Lnk - Git-native dotfiles management.
+🔗 Lnk - Git-native dotfiles management.
 
 Move dotfiles into a Git-managed repo, symlink them back, and keep common,
 host-specific, and bootstrap workflows synced with plain Git.";
 
+pub const EXAMPLES: &str = "\
+✨ Examples:
+  lnk init                           # Fresh start
+  lnk init -r <repo-url>             # Clone existing dotfiles (runs bootstrap automatically)
+  lnk add ~/.vimrc ~/.bashrc         # Start managing common files
+  lnk add --recursive ~/.config/nvim # Add directory contents individually
+  lnk add --dry-run ~/.gitconfig     # Preview changes without applying
+  lnk add --host work ~/.ssh/config  # Manage host-specific files
+  lnk list --all                     # Show all configurations
+  lnk pull --host work               # Pull host-specific changes
+  lnk push \"setup complete\"          # Sync to remote
+  lnk bootstrap                      # Run bootstrap script manually";
+
 pub const COLOR_RED: &str = "\x1b[31m";
 pub const COLOR_YELLOW: &str = "\x1b[33m";
 pub const COLOR_CYAN: &str = "\x1b[36m";
+pub const COLOR_GRAY: &str = "\x1b[90m";
+pub const COLOR_BRIGHT_GREEN: &str = "\x1b[1;32m";
+pub const COLOR_BRIGHT_YELLOW: &str = "\x1b[1;33m";
+pub const COLOR_BRIGHT_RED: &str = "\x1b[1;31m";
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct OutputStyle {
@@ -37,33 +54,67 @@ impl Message {
             bold: false,
         }
     }
+
+    pub fn emoji(mut self, emoji: &'static str) -> Self {
+        self.emoji = Some(emoji);
+        self
+    }
+
+    pub fn color(mut self, color: &'static str) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    pub fn bold(mut self) -> Self {
+        self.bold = true;
+        self
+    }
+}
+
+pub fn success(text: impl Into<String>) -> Message {
+    Message::new(text)
+        .emoji("✅")
+        .color(COLOR_BRIGHT_GREEN)
+        .bold()
+}
+
+pub fn warning(text: impl Into<String>) -> Message {
+    Message::new(text)
+        .emoji("⚠️")
+        .color(COLOR_BRIGHT_YELLOW)
+        .bold()
 }
 
 pub fn error_message(text: impl Into<String>) -> Message {
-    Message {
-        text: text.into(),
-        color: None,
-        emoji: Some("❌"),
-        bold: false,
-    }
+    Message::new(text).emoji("❌")
 }
 
 pub fn info(text: impl Into<String>) -> Message {
-    Message {
-        text: text.into(),
-        color: Some(COLOR_YELLOW),
-        emoji: Some("💡"),
-        bold: false,
-    }
+    Message::new(text).emoji("💡").color(COLOR_YELLOW)
+}
+
+pub fn target(text: impl Into<String>) -> Message {
+    Message::new(text).emoji("🎯").bold()
+}
+
+pub fn rocket(text: impl Into<String>) -> Message {
+    Message::new(text).emoji("🚀").bold()
+}
+
+pub fn sparkles(text: impl Into<String>) -> Message {
+    Message::new(text).emoji("✨").bold()
+}
+
+pub fn link(text: impl Into<String>) -> Message {
+    Message::new(text).emoji("🔗").color(COLOR_CYAN)
+}
+
+pub fn bold(text: impl Into<String>) -> Message {
+    Message::new(text).bold()
 }
 
 pub fn colored(text: impl Into<String>, color: &'static str) -> Message {
-    Message {
-        text: text.into(),
-        color: Some(color),
-        emoji: None,
-        bold: false,
-    }
+    Message::new(text).color(color)
 }
 
 pub struct Writer<W> {
@@ -123,6 +174,27 @@ impl<W: Write> Writer<W> {
         }
 
         if let Err(err) = write!(self.out, "{text}") {
+            self.err = Some(err);
+        }
+        self
+    }
+
+    /// Writes bytes unchanged, for content that need not be UTF-8.
+    pub fn write_bytes(&mut self, bytes: &[u8]) -> &mut Self {
+        if self.err.is_some() || self.quiet {
+            return self;
+        }
+
+        if let Err(err) = self.out.write_all(bytes) {
+            self.err = Some(err);
+        }
+        self
+    }
+
+    pub fn flush(&mut self) -> &mut Self {
+        if self.err.is_none()
+            && let Err(err) = self.out.flush()
+        {
             self.err = Some(err);
         }
         self

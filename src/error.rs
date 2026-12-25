@@ -7,7 +7,6 @@ pub enum ErrorKind {
     AlreadyManaged,
     BootstrapFailed,
     BootstrapNotFound,
-    BootstrapPerms,
     FileSystem,
     Git,
     GitRepoExists,
@@ -16,6 +15,7 @@ pub enum ErrorKind {
     ManagedFilesExist,
     NoRemote,
     NotInitialized,
+    RepoNotEmpty,
     NotImplemented,
     NotManaged,
     Environment,
@@ -80,6 +80,15 @@ impl LnkError {
         .with_suggestion("use 'lnk pull' to update from remote instead of 'lnk init -r'")
     }
 
+    pub fn repo_not_empty(path: impl Into<PathBuf>) -> Self {
+        Self::new(
+            ErrorKind::RepoNotEmpty,
+            "lnk directory already exists and is not empty",
+        )
+        .with_path(path)
+        .with_suggestion("move it away, or re-run with --force to replace it")
+    }
+
     pub fn git_repo_exists(path: impl Into<PathBuf>) -> Self {
         Self::new(
             ErrorKind::GitRepoExists,
@@ -108,14 +117,6 @@ impl LnkError {
         Self::new(ErrorKind::BootstrapNotFound, "bootstrap script not found").with_path(path)
     }
 
-    pub fn bootstrap_perms(path: impl Into<PathBuf>, err: impl fmt::Display) -> Self {
-        Self::new(
-            ErrorKind::BootstrapPerms,
-            format!("failed to make bootstrap script executable: {err}"),
-        )
-        .with_path(path)
-    }
-
     pub fn bootstrap_failed(err: impl fmt::Display) -> Self {
         Self::new(
             ErrorKind::BootstrapFailed,
@@ -136,6 +137,16 @@ impl LnkError {
 
     pub fn with_suggestion(mut self, suggestion: impl Into<String>) -> Self {
         self.suggestion = Some(suggestion.into());
+        self
+    }
+
+    /// Appends a further fact without replacing the existing suggestion.
+    pub(crate) fn add_note(mut self, note: impl Into<String>) -> Self {
+        let note = note.into();
+        self.suggestion = Some(match self.suggestion.take() {
+            Some(suggestion) => format!("{suggestion}\n{note}"),
+            None => note,
+        });
         self
     }
 

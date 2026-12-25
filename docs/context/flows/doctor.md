@@ -11,9 +11,15 @@
 - The cleaned path begins with `..` or is absolute. This means the entry would escape the storage root — no legitimate add produces these.
 - The corresponding stored file doesn't exist at `Tracker::host_storage_path()/relative_path`.
 
+Only "not found" (or a parent that is a file) counts as missing. A permission or I/O error stops the command.
+
 ### Broken symlinks
 
 `DoctorService::preview` flags an entry whose stored file _does_ exist but whose `~/<relative_path>` is not a valid symlink to it. Validity is checked with `FileSystem::symlink_status`, which resolves relative link targets against the link's directory and compares absolute paths. Entries with paths that escape storage are skipped here (already covered as invalid entries).
+
+### Unsafe entries
+
+An entry whose home path is the lnk repository or a parent of it cannot be restored. It is reported, and `fix` leaves it alone.
 
 ## Result shape
 
@@ -22,6 +28,7 @@ pub struct DoctorResult {
     pub invalid_entries: Vec<String>,
     pub broken_symlinks: Vec<String>,
     pub backed_up: Vec<String>,
+    pub unsafe_entries: Vec<String>,
 }
 ```
 
@@ -38,7 +45,7 @@ pub struct DoctorResult {
 1. Run `preview` to compute the `DoctorResult`.
 2. If there are no issues, return early.
 3. If any broken symlinks were found, call `SyncService::restore_symlinks_for_items`. This is the same code path used by `lnk pull` and includes the `.lnk-backup` rename safety net for pre-existing real files, including refusal to overwrite an existing backup path.
-4. If any invalid entries were found, rewrite the index without them, `git add` the index file, and commit with `lnk: cleaned N invalid entry|entries` (singular/plural picked by count).
+4. If any invalid entries were found, rewrite the index without them, `git add` the index file, and, if that staged a change, commit with `lnk: cleaned N invalid entry|entries` (singular/plural picked by count).
 
 The CLI then renders sections for fixed broken symlinks (including any backup notice for files renamed to `.lnk-backup`), removed invalid entries, and a summary of all fixes applied. It suggests `lnk push` to sync the cleanup commit to the remote.
 

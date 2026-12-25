@@ -7,20 +7,19 @@ Bootstrap is an opt-in escape hatch for "things you want done after cloning that
 `BootstrapRunner::find_script`:
 
 1. Confirms the repo is a Git repository (else `ErrorKind::NotInitialized`).
-2. Returns `Some("bootstrap.sh")` if `<repo>/bootstrap.sh` exists, else `None` with no error.
+2. Returns `Some("bootstrap.sh")` if `<repo>/bootstrap.sh` is a regular file, else `None`. An unreadable path is an error.
 
 The CLI uses `None` to mean "no bootstrap configured" rather than a hard failure.
 
 ## Execution
 
-`BootstrapRunner::run_script_inherited(script_name)`:
+`BootstrapRunner::run_script(script_name, output)`:
 
-1. Stat `<repo>/<script_name>` — `ErrorKind::BootstrapNotFound` if missing.
-2. Set executable permissions (`0755` on Unix) — `ErrorKind::BootstrapPerms` on failure.
-3. Run `bash bootstrap.sh` with `current_dir = repo_path` and inherited stdio.
-4. Run; on non-zero exit, `ErrorKind::BootstrapFailed` with the underlying error string as a suggestion.
+1. Require the regular file — `ErrorKind::BootstrapNotFound` otherwise.
+2. Run `bash bootstrap.sh` with `current_dir = repo_path`. lnk does not change the file mode, so the work tree stays clean.
+3. On non-zero exit, `ErrorKind::BootstrapFailed` with the underlying error string as a suggestion.
 
-The script always runs through `bash`, regardless of the file's shebang or executable bit. Working directory is the repo path so the script can reference its sibling files with relative paths.
+The script always runs through `bash`, regardless of the file's shebang or executable bit.
 
 ## Trigger points
 
@@ -29,7 +28,7 @@ The script always runs through `bash`, regardless of the file's shebang or execu
 
 ## I/O wiring
 
-The CLI inherits stdin, stdout, and stderr for the script so it behaves like any other shell command: interactive prompts work, color codes pass through, and progress indicators render live. The lnk Writer's quiet/emoji/color settings do **not** filter the script's output.
+The script inherits stdin. It also inherits stdout and stderr, so prompts, colors and progress indicators work, unless `--quiet` is set: then both are discarded (`ScriptOutput::Discard`). Emoji and color settings do not filter the script's output.
 
 ## Boundaries
 

@@ -5,19 +5,25 @@ use std::{
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
+use super::render;
 use crate::{
     config::CliSettings,
     error::{LnkError, Result},
-    mutate::{AddInfo, MutationService},
+    mutate::{AddInfo, AddMode, MutationService},
     output,
-    paths::{HostName, HostScope, ManagedPathContext, RepoPath, display_source_path},
+    paths::{
+        HostScope, ManagedPathContext, RepoPath, display_source_path, home_dir, home_dir_opt,
+        logical_current_dir,
+    },
 };
 
 const DISPLAY_LIMIT: usize = 5;
+/// Return to the line start and erase the previous progress text.
+const CLEAR_LINE: &str = "\r\x1b[K";
 
 pub(super) fn add_command() -> Command {
     Command::new("add")
-        .about("add files to lnk management")
+        .about("✨ add files to lnk management")
         .disable_help_subcommand(true)
         .arg_required_else_help(true)
         .arg(
@@ -46,14 +52,14 @@ pub(super) fn add_command() -> Command {
             Arg::new("files")
                 .value_name("file")
                 .num_args(1..)
-                .allow_hyphen_values(true)
+                .required(true)
                 .help("files or directories to add"),
         )
 }
 
 pub(super) fn rm_command() -> Command {
     Command::new("rm")
-        .about("remove a file from lnk management")
+        .about("🗑️ remove a file from lnk management")
         .disable_help_subcommand(true)
         .arg_required_else_help(true)
         .arg(
@@ -75,7 +81,7 @@ pub(super) fn rm_command() -> Command {
             Arg::new("file")
                 .value_name("file")
                 .num_args(1)
-                .allow_hyphen_values(true)
+                .required(true)
                 .help("file to remove"),
         )
 }
@@ -86,40 +92,51 @@ pub(super) fn execute_add(
     style: output::OutputStyle,
 ) -> Result<()> {
     let repo_path = RepoPath::from_env();
-    let host = matches.get_one::<String>("host").map(String::as_str);
-    let recursive = matches.get_flag("recursive");
-    let dry_run = matches.get_flag("dry-run");
+    let scope = super::host_scope(matches)?;
+    let mode = if matches.get_flag("recursive") {
+        AddMode::Recursive
+    } else {
+        AddMode::AsGiven
+    };
     let files = matches
         .get_many::<String>("files")
         .ok_or_else(|| LnkError::filesystem("at least one file is required"))?
         .cloned()
         .collect::<Vec<_>>();
 
-    let service = MutationService::new(repo_path.clone(), host_scope_or_common(host)?);
+    let service = MutationService::new(repo_path.clone(), scope.clone());
     let stdout = std::io::stdout();
     let terminal = stdout.is_terminal();
     let mut writer = output::Writer::new(stdout, style, settings.quiet);
 
-    if dry_run {
-        let preview = service.preview_add(&files, recursive)?;
-        write_preview(&mut writer, recursive, &preview);
+    if matches.get_flag("dry-run") {
+        let preview = service.preview_add(&files, mode)?;
+        write_preview(&mut writer, mode, &preview);
         return super::output_result(&writer);
     }
 
+    let home = home_dir_opt();
+    let mut showed_progress = false;
     let mut progress = |current: usize, total: usize, path: &Path| {
-        print!("\rProcessing {current}/{total}: {}", path.display());
-        let _ = std::io::stdout().flush();
+        showed_progress = true;
+        let path = display_source_path(path, home.as_deref());
+        writer
+            .write_str(CLEAR_LINE)
+            .write(
+                output::Message::new(format!("Processing {current}/{total}: {path}")).emoji("⏳"),
+            )
+            .flush();
     };
-    let info = if terminal && !settings.quiet {
-        service.add(&files, recursive, Some(&mut progress))?
+    let result = if terminal && !settings.quiet {
+        service.add(&files, mode, Some(&mut progress))
     } else {
-        service.add(&files, recursive, None)?
+        service.add(&files, mode, None)
     };
-    if terminal && recursive && !settings.quiet {
-        writer.write_str("\r");
+    if showed_progress {
+        writer.write_str(CLEAR_LINE).flush();
     }
 
-    write_add_result(&mut writer, repo_path, host, recursive, &files, &info)?;
+    write_add_result(&mut writer, &context(repo_path, scope)?, mode, &result?)?;
     super::output_result(&writer)
 }
 
@@ -129,218 +146,142 @@ pub(super) fn execute_rm(
     style: output::OutputStyle,
 ) -> Result<()> {
     let repo_path = RepoPath::from_env();
-    let host = matches.get_one::<String>("host").map(String::as_str);
+    let scope = super::host_scope(matches)?;
     let file = matches
         .get_one::<String>("file")
         .ok_or_else(|| LnkError::filesystem("file is required"))?;
-    let service = MutationService::new(repo_path.clone(), host_scope_or_common(host)?);
+    let service = MutationService::new(repo_path.clone(), scope.clone());
     let mut writer = output::Writer::new(std::io::stdout(), style, settings.quiet);
+    let context = context(repo_path, scope)?;
+    let source = context.absolute_path(file);
+    let base = base_name(&source);
 
     if matches.get_flag("force") {
-        service.remove_force(file)?;
-        write_force_remove_result(&mut writer, host, file);
+        let info = service.remove_force(file)?;
+        writer
+            .writeln(
+                output::bold(format!(
+                    "Force removed {base} from lnk{}",
+                    render::host_suffix(&context.host_scope)
+                ))
+                .emoji("🗑️"),
+            )
+            .write_str("   ")
+            .writeln(
+                output::Message::new(
+                    "Tracking cleanup only - no file was restored to your home directory",
+                )
+                .emoji("📋"),
+            );
+        if let Some(kept) = info.kept {
+            writer.write_str("   ").writeln(output::info(format!(
+                "Left in place, not a link into this configuration: {}",
+                display_source_path(kept, Some(&context.home_dir))
+            )));
+        }
     } else {
-        service.remove(file)?;
-        write_remove_result(&mut writer, repo_path, host, file)?;
+        let info = service.remove(file)?;
+        writer
+            .writeln(
+                output::bold(format!(
+                    "Removed {base} from lnk{}",
+                    render::host_suffix(&context.host_scope)
+                ))
+                .emoji("🗑️"),
+            )
+            .write_str("   ")
+            .write(
+                output::Message::new(context.display_storage_path_for(&source)?.to_string())
+                    .emoji("↩️"),
+            )
+            .write_str(" → ")
+            .writeln(output::colored(
+                display_source_path(&source, Some(&context.home_dir)).to_string(),
+                output::COLOR_CYAN,
+            ))
+            .write_str("   ")
+            .writeln(output::Message::new("Original file restored").emoji("📄"));
+        render::leftover_notice(&mut writer, info.leftover);
     }
 
     super::output_result(&writer)
 }
 
-fn write_preview<W: std::io::Write>(
-    writer: &mut output::Writer<W>,
-    recursive: bool,
-    files: &[PathBuf],
-) {
-    if recursive {
-        writer.writeln(output::Message::new(format!(
-            "Would add {} files recursively:",
-            files.len()
-        )));
-    } else {
-        writer.writeln(output::Message::new(format!(
-            "Would add {} files:",
-            files.len()
-        )));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+fn write_preview<W: Write>(writer: &mut output::Writer<W>, mode: AddMode, files: &[PathBuf]) {
+    let how = match mode {
+        AddMode::Recursive => " recursively",
+        AddMode::AsGiven => "",
+    };
+    writer.writeln(output::bold(format!("Would add {} files{how}:", files.len())).emoji("🔍"));
+    let home = home_dir_opt();
     for file in files {
-        writer.write_str("   ").writeln(output::Message::new(
-            display_source_path(file, home.as_deref()).to_string(),
-        ));
+        writer.write_str("   ").writeln(
+            output::Message::new(display_source_path(file, home.as_deref()).to_string())
+                .emoji("📄"),
+        );
     }
     writer
         .write_str("\n")
         .writeln(output::info("To proceed: run without --dry-run flag"));
 }
 
-fn write_add_result<W: std::io::Write>(
+fn write_add_result<W: Write>(
     writer: &mut output::Writer<W>,
-    repo_path: RepoPath,
-    host: Option<&str>,
-    recursive: bool,
-    inputs: &[String],
+    context: &ManagedPathContext,
+    mode: AddMode,
     info: &AddInfo,
 ) -> Result<()> {
-    if recursive {
-        write_add_heading(
-            writer,
-            host,
-            &format!("Added {} files recursively to lnk", info.files.len()),
-        );
-        write_added_files(writer, repo_path, host, &info.files)?;
-    } else if info.files.len() == 1 {
-        let file = inputs.first().map(String::as_str).unwrap_or_default();
-        let base = Path::new(file)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(file);
-        write_add_heading(writer, host, &format!("Added {base} to lnk"));
-        write_path_mapping(writer, repo_path, host, Path::new(file))?;
-    } else {
-        write_add_heading(
-            writer,
-            host,
-            &format!("Added {} items to lnk", info.files.len()),
-        );
-        write_added_files(writer, repo_path, host, &info.files)?;
-    }
-
-    writer
-        .write_str("   ")
-        .writeln(output::Message::new("Use lnk push to sync to remote"));
-    Ok(())
-}
-
-fn write_add_heading<W: std::io::Write>(
-    writer: &mut output::Writer<W>,
-    host: Option<&str>,
-    text: &str,
-) {
-    match host {
-        Some(host) => writer.writeln(output::Message::new(format!("{text} (host: {host})"))),
-        None => writer.writeln(output::Message::new(text)),
+    let count = info.files.len();
+    let summary = match (info.files.as_slice(), mode) {
+        (_, AddMode::Recursive) => format!("Added {count} files recursively to lnk"),
+        ([file], AddMode::AsGiven) => format!("Added {} to lnk", base_name(file)),
+        (_, AddMode::AsGiven) => format!("Added {count} items to lnk"),
     };
-}
+    writer.writeln(output::sparkles(format!(
+        "{summary}{}",
+        render::host_suffix(&context.host_scope)
+    )));
 
-fn write_added_files<W: std::io::Write>(
-    writer: &mut output::Writer<W>,
-    repo_path: RepoPath,
-    host: Option<&str>,
-    files: &[PathBuf],
-) -> Result<()> {
-    for file in files.iter().take(DISPLAY_LIMIT) {
-        write_path_mapping(writer, repo_path.clone(), host, file)?;
-    }
-    if files.len() > DISPLAY_LIMIT {
+    for file in info.files.iter().take(DISPLAY_LIMIT) {
         writer
             .write_str("   ")
-            .writeln(output::Message::new(format!(
-                "... and {} more files",
-                files.len() - DISPLAY_LIMIT
-            )));
+            .write(output::link(
+                display_source_path(file, Some(&context.home_dir)).to_string(),
+            ))
+            .write_str(" → ")
+            .writeln(output::colored(
+                context.display_storage_path_for(file)?.to_string(),
+                output::COLOR_CYAN,
+            ));
     }
-    Ok(())
-}
-
-fn write_path_mapping<W: std::io::Write>(
-    writer: &mut output::Writer<W>,
-    repo_path: RepoPath,
-    host: Option<&str>,
-    source: &Path,
-) -> Result<()> {
-    let ctx = display_context(repo_path, host)?;
-    let source_display = display_source_path(absolute_path(source)?, Some(&ctx.home_dir));
-    let storage_display = ctx.display_storage_path_for(source);
-    writer
-        .write_str("   ")
-        .write(output::Message::new(source_display.to_string()))
-        .write_str(" -> ")
-        .writeln(output::colored(
-            storage_display.to_string(),
-            output::COLOR_CYAN,
+    if count > DISPLAY_LIMIT {
+        writer.write_str("   ").writeln(output::colored(
+            format!("... and {} more files", count - DISPLAY_LIMIT),
+            output::COLOR_GRAY,
         ));
-    Ok(())
-}
+    }
+    render::leftover_notice(writer, info.leftovers.iter().cloned());
 
-fn write_remove_result<W: std::io::Write>(
-    writer: &mut output::Writer<W>,
-    repo_path: RepoPath,
-    host: Option<&str>,
-    file: &str,
-) -> Result<()> {
-    let base = Path::new(file)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(file);
-    match host {
-        Some(host) => writer.writeln(output::Message::new(format!(
-            "Removed {base} from lnk (host: {host})"
-        ))),
-        None => writer.writeln(output::Message::new(format!("Removed {base} from lnk"))),
-    };
-    let ctx = display_context(repo_path, host)?;
     writer
         .write_str("   ")
-        .write(output::Message::new(
-            ctx.display_storage_path_for(file).to_string(),
-        ))
-        .write_str(" -> ")
-        .writeln(output::colored(file, output::COLOR_CYAN))
-        .write_str("   ")
-        .writeln(output::Message::new("Original file restored"));
+        .write(output::Message::new("Use ").emoji("📝"))
+        .write(output::bold("lnk push"))
+        .write_str(" to sync to remote\n");
     Ok(())
 }
 
-fn write_force_remove_result<W: std::io::Write>(
-    writer: &mut output::Writer<W>,
-    host: Option<&str>,
-    file: &str,
-) {
-    let base = Path::new(file)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(file);
-    match host {
-        Some(host) => writer.writeln(output::Message::new(format!(
-            "Force removed {base} from lnk (host: {host})"
-        ))),
-        None => writer.writeln(output::Message::new(format!(
-            "Force removed {base} from lnk"
-        ))),
-    };
-    writer.write_str("   ").writeln(output::Message::new(
-        "Tracking cleanup only - no file was restored to your home directory",
-    ));
+fn base_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
-fn display_context(repo_path: RepoPath, host: Option<&str>) -> Result<ManagedPathContext> {
+fn context(repo_path: RepoPath, host_scope: HostScope) -> Result<ManagedPathContext> {
     Ok(ManagedPathContext {
         repo_path,
-        host_scope: host_scope_or_common(host)?,
-        home_dir: std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .ok_or_else(|| LnkError::environment("home directory is unavailable"))?,
-        current_dir: std::env::current_dir().map_err(|err| {
-            LnkError::environment(format!("failed to get current directory: {err}"))
-        })?,
-    })
-}
-
-fn host_scope_or_common(host: Option<&str>) -> Result<HostScope> {
-    match host {
-        Some(host) if !host.is_empty() => Ok(HostScope::Host(HostName::new(host)?)),
-        _ => Ok(HostScope::Common),
-    }
-}
-
-fn absolute_path(path: &Path) -> Result<PathBuf> {
-    let current_dir = std::env::current_dir()
-        .map_err(|err| LnkError::environment(format!("failed to get current directory: {err}")))?;
-    Ok(if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        current_dir.join(path)
+        host_scope,
+        home_dir: home_dir()?,
+        current_dir: logical_current_dir()?,
     })
 }

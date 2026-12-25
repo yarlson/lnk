@@ -1,13 +1,23 @@
 use std::{
     collections::BTreeSet,
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
 use crate::{
     error::{LnkError, Result},
+    fs::unique_sibling,
     paths::{HostScope, RepoPath},
 };
+
+const COMMON_INDEX: &str = ".lnk";
+const HOST_INDEX_PREFIX: &str = ".lnk.";
+const EDITOR_SWAP_SUFFIXES: [&str; 5] = [".swp", ".swo", ".swn", ".swx", "~"];
+
+/// The exact bytes of an index file, or `None` when it did not exist.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) struct IndexSnapshot(Option<Vec<u8>>);
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Tracker {
@@ -29,8 +39,8 @@ impl Tracker {
 
     pub fn lnk_file_name(&self) -> String {
         match &self.host_scope {
-            HostScope::Common => ".lnk".to_owned(),
-            HostScope::Host(host) => format!(".lnk.{}", host.as_str()),
+            HostScope::Common => COMMON_INDEX.to_owned(),
+            HostScope::Host(host) => format!("{HOST_INDEX_PREFIX}{}", host.as_str()),
         }
     }
 
@@ -43,28 +53,25 @@ impl Tracker {
     }
 
     pub fn managed_items(&self) -> Result<Vec<String>> {
+        read_index(&self.lnk_file_path())
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<IndexSnapshot> {
         let path = self.lnk_file_path();
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => {
-                return Err(
-                    LnkError::filesystem(format!("failed to read .lnk file: {err}"))
-                        .with_path(path),
-                );
-            }
-        };
+        read_bytes(&path).map(IndexSnapshot)
+    }
 
-        if content.is_empty() {
-            return Ok(Vec::new());
+    pub(crate) fn restore(&self, snapshot: &IndexSnapshot) -> Result<()> {
+        let path = self.lnk_file_path();
+        match &snapshot.0 {
+            Some(content) => write_atomically(&path, content),
+            None => match fs::remove_file(&path) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    Err(write_failed(&path, &err))
+                }
+                _ => Ok(()),
+            },
         }
-
-        Ok(content
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(ToOwned::to_owned)
-            .collect())
     }
 
     pub fn add_managed_item(&self, relative_path: impl AsRef<str>) -> Result<()> {
@@ -93,10 +100,136 @@ impl Tracker {
             format!("{}\n", items.into_iter().collect::<Vec<_>>().join("\n"))
         };
 
-        fs::write(&path, content).map_err(|err| {
-            LnkError::filesystem(format!("failed to write .lnk file: {err}")).with_path(path)
-        })
+        write_atomically(&path, content.as_bytes())
     }
+}
+
+/// Entries are kept byte for byte: a file name may start or end with a space.
+pub(crate) fn read_index(path: &Path) -> Result<Vec<String>> {
+    let Some(content) = read_bytes(path)? else {
+        return Ok(Vec::new());
+    };
+
+    content
+        .split(|byte| *byte == b'\n')
+        .enumerate()
+        .map(|(number, line)| (number, line.strip_suffix(b"\r").unwrap_or(line)))
+        .filter(|(_, line)| !line.is_empty())
+        .map(|(number, line)| {
+            let entry = std::str::from_utf8(line).map_err(|_| {
+                LnkError::filesystem(format!(
+                    "failed to read .lnk file: line {} is not valid UTF-8",
+                    number + 1
+                ))
+                .with_path(path)
+            })?;
+            Ok(portable_separators(entry))
+        })
+        .collect()
+}
+
+/// Every entry of the common index and of all host indexes.
+pub(crate) fn all_managed_items(repo_path: &Path) -> Result<BTreeSet<String>> {
+    let mut items = read_index(&repo_path.join(COMMON_INDEX))?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    for host in host_configs(repo_path)? {
+        items.extend(read_index(
+            &repo_path.join(format!("{HOST_INDEX_PREFIX}{host}")),
+        )?);
+    }
+    Ok(items)
+}
+
+pub(crate) fn has_index_file(repo_path: &Path) -> Result<bool> {
+    Ok(index_file_names(repo_path)?
+        .iter()
+        .any(|name| name == COMMON_INDEX || name.starts_with(HOST_INDEX_PREFIX)))
+}
+
+pub fn host_configs(repo_path: &Path) -> Result<Vec<String>> {
+    let mut hosts = index_file_names(repo_path)?
+        .iter()
+        .filter_map(|name| name.strip_prefix(HOST_INDEX_PREFIX))
+        .filter(|host| !host.is_empty())
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    hosts.sort();
+    Ok(hosts)
+}
+
+/// Names of the regular files that can be indexes; editor swap files are not.
+fn index_file_names(repo_path: &Path) -> Result<Vec<String>> {
+    let failed = |err: std::io::Error| {
+        LnkError::filesystem(format!("failed to read lnk directory: {err}")).with_path(repo_path)
+    };
+    let entries = match fs::read_dir(repo_path) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(failed(err)),
+    };
+
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(failed)?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with(COMMON_INDEX)
+            && !EDITOR_SWAP_SUFFIXES
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+            && entry.path().is_file()
+        {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+#[cfg(windows)]
+fn portable_separators(entry: &str) -> String {
+    entry.replace('\\', "/")
+}
+
+#[cfg(not(windows))]
+fn portable_separators(entry: &str) -> String {
+    entry.to_owned()
+}
+
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => {
+            Err(LnkError::filesystem(format!("failed to read .lnk file: {err}")).with_path(path))
+        }
+    }
+}
+
+/// Replaces `path` in one rename, so a crash never leaves a truncated index.
+fn write_atomically(path: &Path, content: &[u8]) -> Result<()> {
+    // `.lnk-tmp` rather than `.lnk.` keeps the file from looking like a host index.
+    let temporary = unique_sibling(&path.with_file_name("lnk-tmp"), "write");
+    let result = fs::File::create_new(&temporary)
+        .and_then(|mut file| {
+            file.write_all(content)?;
+            file.sync_all()?;
+            match fs::metadata(path) {
+                Ok(existing) => file.set_permissions(existing.permissions()),
+                Err(_) => Ok(()),
+            }
+        })
+        .and_then(|()| fs::rename(&temporary, path));
+    result.map_err(|err| {
+        // The write error is the one to report; a leftover temporary file is harmless.
+        let _ = fs::remove_file(&temporary);
+        write_failed(path, &err)
+    })
+}
+
+fn write_failed(path: &Path, err: &std::io::Error) -> LnkError {
+    LnkError::filesystem(format!("failed to write .lnk file: {err}")).with_path(path)
 }
 
 #[cfg(test)]
@@ -148,14 +281,54 @@ mod tests {
     }
 
     #[test]
-    fn read_tolerates_blank_lines_and_trims_entries() {
+    fn read_skips_blank_lines_and_keeps_spaces_in_names() {
         let repo = TestDir::new("lnk-tracker");
         let tracker = Tracker::new(repo_path(repo.path()), HostScope::Common);
-        fs::write(tracker.lnk_file_path(), ".bashrc\n\n .vimrc \n  \n").unwrap();
+        fs::write(tracker.lnk_file_path(), ".bashrc\r\n\n spaced \r\n").unwrap();
 
         assert_eq!(
             tracker.managed_items().unwrap(),
-            vec![".bashrc".to_owned(), ".vimrc".to_owned()]
+            vec![".bashrc".to_owned(), " spaced ".to_owned()]
+        );
+    }
+
+    #[test]
+    fn non_utf8_entry_names_the_file_and_line() {
+        let repo = TestDir::new("lnk-tracker");
+        let tracker = Tracker::new(repo_path(repo.path()), HostScope::Common);
+        fs::write(tracker.lnk_file_path(), b".bashrc\n\xff\n").unwrap();
+
+        let err = tracker.managed_items().unwrap_err();
+
+        assert!(err.message().contains("line 2"));
+        assert_eq!(err.path(), Some(&tracker.lnk_file_path()));
+    }
+
+    #[test]
+    fn write_leaves_no_temporary_file_and_fails_without_damage() {
+        let repo = TestDir::new("lnk-tracker");
+        let tracker = Tracker::new(repo_path(repo.path()), HostScope::Common);
+        tracker.add_managed_item(".vimrc").unwrap();
+
+        assert_eq!(fs::read_dir(repo.path()).unwrap().count(), 1);
+
+        fs::remove_file(tracker.lnk_file_path()).unwrap();
+        fs::create_dir(tracker.lnk_file_path()).unwrap();
+        assert!(tracker.write_managed_items(vec![".a".to_owned()]).is_err());
+        assert_eq!(fs::read_dir(repo.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn host_configs_lists_index_files_only() {
+        let repo = TestDir::new("lnk-tracker");
+        for name in [".lnk.work", ".lnk", ".lnk.laptop", ".lnk.swp", ".lnk.work~"] {
+            fs::write(repo.join(name), "").unwrap();
+        }
+        fs::create_dir(repo.join(".lnk.directory")).unwrap();
+
+        assert_eq!(
+            super::host_configs(repo.path()).unwrap(),
+            vec!["laptop".to_owned(), "work".to_owned()]
         );
     }
 

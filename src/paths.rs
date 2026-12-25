@@ -1,10 +1,12 @@
 use std::{
     fmt,
     path::{Component, Path, PathBuf},
-    process::Command,
 };
 
-use crate::error::{LnkError, Result};
+use crate::{
+    error::{LnkError, Result},
+    fs::{canonicalize, identity, normalize_absolute, normalize_lexical, physical_location},
+};
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct RepoPath(PathBuf);
@@ -26,8 +28,10 @@ impl RepoPath {
         Self(PathBuf::from(".").join("lnk"))
     }
 
+    /// The configured repository path, made absolute against the current directory.
     pub fn from_env() -> Self {
-        Self::resolve(RepoPathInput::from_env())
+        let configured = Self::resolve(RepoPathInput::from_env());
+        Self(normalize_absolute(&configured.0))
     }
 
     pub fn as_path(&self) -> &Path {
@@ -53,7 +57,7 @@ impl RepoPathInput {
         Self {
             lnk_home: env_path("LNK_HOME"),
             xdg_config_home: env_path("XDG_CONFIG_HOME"),
-            home_dir: home_dir_from_env(),
+            home_dir: home_dir_opt(),
         }
     }
 }
@@ -69,6 +73,13 @@ impl HostScope {
         match self {
             Self::Common => repo_path.as_path().to_path_buf(),
             Self::Host(host) => repo_path.as_path().join(format!("{}.lnk", host.as_str())),
+        }
+    }
+
+    pub fn host(&self) -> Option<&HostName> {
+        match self {
+            Self::Common => None,
+            Self::Host(host) => Some(host),
         }
     }
 }
@@ -91,18 +102,6 @@ impl HostName {
         Ok(Self(trimmed.to_owned()))
     }
 
-    pub fn current() -> Result<Self> {
-        let output = Command::new("hostname")
-            .output()
-            .map_err(|err| LnkError::environment(format!("failed to get hostname: {err}")))?;
-        if !output.status.success() {
-            return Err(LnkError::environment("failed to get hostname"));
-        }
-
-        let hostname = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        Self::new(hostname)
-    }
-
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -120,7 +119,11 @@ impl DisplayPath {
             if relative.as_os_str().is_empty() {
                 return Self("~".to_owned());
             }
-            return Self(format!("~/{}", relative.display()));
+            let names = relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>();
+            return Self(format!("~/{}", names.join("/")));
         }
         Self(path.display().to_string())
     }
@@ -145,28 +148,27 @@ pub struct ManagedPathContext {
 }
 
 impl ManagedPathContext {
-    pub fn storage_path_for(&self, original_path: impl AsRef<Path>) -> PathBuf {
-        let absolute = self.absolute_path(original_path.as_ref());
-        self.host_scope
+    pub fn storage_path_for(&self, original_path: impl AsRef<Path>) -> Result<PathBuf> {
+        Ok(self
+            .host_scope
             .storage_path(&self.repo_path)
-            .join(relative_from_home(&absolute, &self.home_dir))
+            .join(self.relative_path_for(original_path)?))
     }
 
-    pub fn display_storage_path_for(&self, original_path: impl AsRef<Path>) -> DisplayPath {
-        DisplayPath::new(self.storage_path_for(original_path), Some(&self.home_dir))
+    pub fn display_storage_path_for(&self, original_path: impl AsRef<Path>) -> Result<DisplayPath> {
+        Ok(DisplayPath::new(
+            self.storage_path_for(original_path)?,
+            Some(&self.home_dir),
+        ))
     }
 
-    pub fn relative_path_for(&self, original_path: impl AsRef<Path>) -> PathBuf {
-        let absolute = self.absolute_path(original_path.as_ref());
-        relative_from_home(&absolute, &self.home_dir)
+    /// The path below the home directory; anything else cannot be managed.
+    pub fn relative_path_for(&self, original_path: impl AsRef<Path>) -> Result<PathBuf> {
+        relative_from_home(&self.absolute_path(original_path), &self.home_dir)
     }
 
-    fn absolute_path(&self, path: &Path) -> PathBuf {
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            self.current_dir.join(path)
-        }
+    pub fn absolute_path(&self, path: impl AsRef<Path>) -> PathBuf {
+        normalize_lexical(&self.current_dir.join(path))
     }
 }
 
@@ -174,20 +176,54 @@ pub fn display_source_path(path: impl AsRef<Path>, home_dir: Option<&Path>) -> D
     DisplayPath::new(path, home_dir)
 }
 
-fn relative_from_home(path: &Path, home_dir: &Path) -> PathBuf {
-    path.strip_prefix(home_dir)
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|_| rootless_path(path))
+pub fn home_dir() -> Result<PathBuf> {
+    home_dir_opt().ok_or_else(|| LnkError::environment("home directory is unavailable"))
 }
 
-fn rootless_path(path: &Path) -> PathBuf {
-    path.components()
-        .filter_map(|component| match component {
-            Component::Prefix(prefix) => Some(PathBuf::from(prefix.as_os_str())),
-            Component::Normal(value) => Some(PathBuf::from(value)),
-            _ => None,
-        })
-        .collect()
+pub fn home_dir_opt() -> Option<PathBuf> {
+    env_path("HOME")
+        .or_else(|| env_path("USERPROFILE"))
+        .or_else(home_drive_path)
+}
+
+/// The current directory as the shell names it: `$PWD` when it is the same
+/// directory, so that a symlinked home still matches `$HOME`.
+pub fn logical_current_dir() -> Result<PathBuf> {
+    let physical = std::env::current_dir()
+        .map_err(|err| LnkError::environment(format!("failed to get current directory: {err}")))?;
+    let logical = env_path("PWD").filter(|pwd| {
+        pwd.is_absolute()
+            && !pwd.components().any(|part| part == Component::ParentDir)
+            && matches!(
+                (identity(pwd), identity(&physical)),
+                (Ok(left), Ok(right)) if left == right
+            )
+    });
+    Ok(logical.unwrap_or(physical))
+}
+
+fn relative_from_home(path: &Path, home_dir: &Path) -> Result<PathBuf> {
+    let outside_home = || {
+        LnkError::filesystem("lnk only manages files inside your home directory").with_path(path)
+    };
+    let home_dir = normalize_lexical(home_dir);
+    let relative = match path.strip_prefix(&home_dir) {
+        Ok(relative) => relative.to_path_buf(),
+        // One side may name the home directory through a symlink.
+        Err(_) => {
+            let real_home = canonicalize(&home_dir).map_err(|_| outside_home())?;
+            physical_location(path)
+                .strip_prefix(&real_home)
+                .map_err(|_| outside_home())?
+                .to_path_buf()
+        }
+    };
+    if relative.as_os_str().is_empty() {
+        return Err(
+            LnkError::filesystem("lnk cannot manage the home directory itself").with_path(path),
+        );
+    }
+    Ok(relative)
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {
@@ -196,8 +232,16 @@ fn env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn home_dir_from_env() -> Option<PathBuf> {
-    env_path("HOME").or_else(|| env_path("USERPROFILE"))
+#[cfg(windows)]
+fn home_drive_path() -> Option<PathBuf> {
+    let mut home = env_path("HOMEDRIVE")?.into_os_string();
+    home.push(env_path("HOMEPATH")?);
+    Some(PathBuf::from(home))
+}
+
+#[cfg(not(windows))]
+fn home_drive_path() -> Option<PathBuf> {
+    None
 }
 
 #[cfg(test)]
@@ -265,13 +309,6 @@ mod tests {
     }
 
     #[test]
-    fn hostname_lookup_returns_non_empty_host() {
-        let host = HostName::current().unwrap();
-
-        assert!(!host.as_str().is_empty());
-    }
-
-    #[test]
     fn hostname_rejects_empty_host() {
         assert!(HostName::new("   ").is_err());
     }
@@ -314,6 +351,7 @@ mod tests {
         assert_eq!(
             context
                 .display_storage_path_for("/home/alice/.vimrc")
+                .unwrap()
                 .as_str(),
             "~/.config/lnk/.vimrc"
         );
@@ -331,13 +369,14 @@ mod tests {
         assert_eq!(
             context
                 .display_storage_path_for("/home/alice/.ssh/config")
+                .unwrap()
                 .as_str(),
             "~/.config/lnk/work.lnk/.ssh/config"
         );
     }
 
     #[test]
-    fn managed_path_formatting_strips_root_for_paths_outside_home() {
+    fn managed_paths_outside_home_are_rejected() {
         let context = ManagedPathContext {
             repo_path: RepoPath(PathBuf::from("/home/alice/.config/lnk")),
             host_scope: HostScope::Common,
@@ -345,9 +384,23 @@ mod tests {
             current_dir: PathBuf::from("/tmp"),
         };
 
+        for path in ["/opt/app/config", "config", "/home/alice"] {
+            assert!(context.relative_path_for(path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn managed_paths_are_normalized() {
+        let context = ManagedPathContext {
+            repo_path: RepoPath(PathBuf::from("/home/alice/.config/lnk")),
+            host_scope: HostScope::Common,
+            home_dir: PathBuf::from("/home/alice"),
+            current_dir: PathBuf::from("/home/alice/project"),
+        };
+
         assert_eq!(
-            context.storage_path_for("/opt/app/config"),
-            PathBuf::from("/home/alice/.config/lnk/opt/app/config")
+            context.relative_path_for("./sub/../../.vimrc").unwrap(),
+            PathBuf::from(".vimrc")
         );
     }
 }

@@ -1,8 +1,11 @@
+use std::io::Write;
+
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
+use super::render;
 use crate::{
     config::CliSettings,
-    error::LnkError,
+    error::{LnkError, Result},
     init::{InitOptions, InitOutcome, InitService},
     output,
     paths::RepoPath,
@@ -10,7 +13,7 @@ use crate::{
 
 pub(super) fn command() -> Command {
     Command::new("init")
-        .about("initialize a new lnk repository")
+        .about("🎯 initialize a new lnk repository")
         .disable_help_subcommand(true)
         .arg_required_else_help(false)
         .arg(
@@ -31,7 +34,10 @@ pub(super) fn command() -> Command {
             Arg::new("force")
                 .long("force")
                 .action(ArgAction::SetTrue)
-                .help("force initialization even if managed files already exist"),
+                .help(
+                    "with --remote, replace a non-empty lnk directory \
+                     (WARNING: overwrites its existing content)",
+                ),
         )
 }
 
@@ -39,7 +45,7 @@ pub(super) fn execute(
     matches: &ArgMatches,
     settings: CliSettings,
     style: output::OutputStyle,
-) -> crate::error::Result<()> {
+) -> Result<()> {
     let repo_path = RepoPath::from_env();
     let service = InitService::new(repo_path.clone());
     let remote = matches.get_one::<String>("remote").map(String::as_str);
@@ -47,13 +53,17 @@ pub(super) fn execute(
     let force = matches.get_flag("force");
     let mut writer = output::Writer::new(std::io::stdout(), style, settings.quiet);
 
-    if force && remote.is_some() && service.has_user_content() {
+    if force && remote.is_some_and(|url| !url.is_empty()) && service.has_existing_content()? {
         writer
-            .writeln(output::info(
-                "Using --force flag: this will overwrite existing managed files",
+            .writeln(output::warning(
+                "Using --force flag: this will overwrite the existing lnk directory",
             ))
+            .write_str("   ")
+            .writeln(output::info("Only use this if you understand the risks"))
             .write_str("\n");
     }
+    // A warning that cannot be shown must stop the destructive step.
+    super::output_result(&writer)?;
 
     let outcome = service.init(InitOptions {
         remote_url: remote,
@@ -61,8 +71,21 @@ pub(super) fn execute(
     })?;
 
     match (remote, outcome) {
-        (Some(remote), InitOutcome::Remote { host_configs }) => {
-            write_remote_init(&mut writer, &repo_path, remote, no_bootstrap, &host_configs)?;
+        (
+            Some(remote),
+            InitOutcome::Remote {
+                host_configs,
+                leftover_backup,
+            },
+        ) => {
+            write_remote_header(&mut writer, &repo_path, remote);
+            render::leftover_notice(&mut writer, leftover_backup);
+            if no_bootstrap {
+                writer.writeln(output::info("Skipped bootstrap (--no-bootstrap)"));
+            } else {
+                super::bootstrap::run_after_clone(&repo_path, &mut writer)?;
+            }
+            write_remote_next_steps(&mut writer, &host_configs);
         }
         (_, InitOutcome::Local { adopted_existing }) => {
             write_local_init(&mut writer, &repo_path, adopted_existing);
@@ -77,62 +100,68 @@ pub(super) fn execute(
     super::output_result(&writer)
 }
 
-fn write_remote_init<W: std::io::Write>(
+fn write_remote_header<W: Write>(
     writer: &mut output::Writer<W>,
     repo_path: &RepoPath,
     remote: &str,
-    no_bootstrap: bool,
-    host_configs: &[String],
-) -> crate::error::Result<()> {
+) {
     writer
-        .writeln(output::Message::new("Initialized lnk repository"))
-        .write_str("   Cloned from: ")
-        .writeln(output::colored(remote, output::COLOR_CYAN))
-        .write_str("   Location: ")
-        .writeln(output::Message::new(repo_path.to_string()));
-
-    if no_bootstrap {
-        writer.writeln(output::info("Skipped bootstrap (--no-bootstrap)"));
-    } else {
-        super::bootstrap::run_after_clone(repo_path, writer)?;
-    }
-
-    write_remote_next_steps(writer, host_configs);
-    Ok(())
+        .writeln(output::target("Initialized lnk repository"))
+        .write_str("   ")
+        .write(output::Message::new("Cloned from: ").emoji("📦"))
+        .writeln(output::colored(remote, output::COLOR_CYAN));
+    write_location(writer, repo_path);
 }
 
-fn write_local_init<W: std::io::Write>(
+fn write_location<W: Write>(writer: &mut output::Writer<W>, repo_path: &RepoPath) {
+    writer
+        .write_str("   ")
+        .write(output::Message::new("Location: ").emoji("📁"))
+        .writeln(output::colored(
+            render::repo_display(repo_path).as_str(),
+            output::COLOR_GRAY,
+        ));
+}
+
+fn write_local_init<W: Write>(
     writer: &mut output::Writer<W>,
     repo_path: &RepoPath,
     adopted_existing: bool,
 ) {
-    writer
-        .writeln(output::Message::new("Initialized empty lnk repository"))
-        .write_str("   Location: ")
-        .writeln(output::Message::new(repo_path.to_string()));
+    writer.writeln(output::target("Initialized empty lnk repository"));
+    write_location(writer, repo_path);
     if adopted_existing {
         writer.writeln(output::info("Existing lnk repository adopted"));
     }
     writer
+        .write_str("\n")
         .writeln(output::info("Next steps:"))
-        .write_str("   - Run lnk add <file> to start managing dotfiles\n")
-        .write_str("   - Add a remote with: git remote add origin <url>\n");
+        .write_str("   • Run ")
+        .write(output::bold("lnk add <file>"))
+        .write_str(" to start managing dotfiles\n")
+        .write_str("   • Add a remote with: ")
+        .writeln(output::bold("git remote add origin <url>"));
 }
 
-fn write_remote_next_steps<W: std::io::Write>(writer: &mut output::Writer<W>, hosts: &[String]) {
+fn write_remote_next_steps<W: Write>(writer: &mut output::Writer<W>, hosts: &[String]) {
     writer
         .write_str("\n")
         .writeln(output::info("Next steps:"))
-        .write_str("   - Run lnk pull to restore symlinks\n");
+        .write_str("   • Run ")
+        .write(output::bold("lnk pull"))
+        .write_str(" to restore symlinks\n");
 
     for host in hosts {
         writer
-            .write_str("   - Run lnk pull --host ")
-            .write_str(host)
+            .write_str("   • Run ")
+            .write(output::bold(format!("lnk pull --host {host}")))
             .write_str(" to restore the ")
             .write_str(host)
             .write_str(" configuration\n");
     }
 
-    writer.write_str("   - Use lnk add <file> to manage new files\n");
+    writer
+        .write_str("   • Use ")
+        .write(output::bold("lnk add <file>"))
+        .write_str(" to manage new files\n");
 }

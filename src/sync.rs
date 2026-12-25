@@ -1,10 +1,10 @@
-use std::{fs, path::PathBuf};
+use std::fs;
 
 use crate::{
     error::{LnkError, Result},
-    fs::{FileSystem, SymlinkStatus, storage_path_for_relative},
-    git::{Git, StatusInfo},
-    paths::{HostScope, RepoPath},
+    fs::{FileSystem, RepoRelation, SymlinkStatus, repo_relation, storage_path_for_relative},
+    git::{DiffColor, Git, StatusInfo},
+    paths::{HostScope, RepoPath, home_dir},
     tracker::Tracker,
 };
 
@@ -14,10 +14,19 @@ pub struct SyncService {
     tracker: Tracker,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct RestoreInfo {
     pub restored: Vec<String>,
     pub backed_up: Vec<String>,
+    /// Tracked, but absent from storage.
+    pub missing: Vec<String>,
+    /// Restoring these would have replaced or written into the lnk repository.
+    pub refused: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct PushInfo {
+    pub committed: bool,
 }
 
 impl SyncService {
@@ -33,7 +42,7 @@ impl SyncService {
         self.git.status()
     }
 
-    pub fn diff(&self, color: bool) -> Result<String> {
+    pub fn diff(&self, color: DiffColor) -> Result<Vec<u8>> {
         self.ensure_initialized()?;
         self.git.diff(color)
     }
@@ -43,13 +52,21 @@ impl SyncService {
         self.git.has_diff()
     }
 
-    pub fn push(&self, message: &str) -> Result<()> {
+    pub fn push(&self, message: &str) -> Result<PushInfo> {
         self.ensure_initialized()?;
-        if self.git.has_changes()? {
+        // `add -A` would record conflict markers as the resolution.
+        if self.git.has_unresolved_conflicts()? {
+            return Err(LnkError::git("repository has unresolved merge conflicts")
+                .with_path(self.tracker.repo_path())
+                .with_suggestion("resolve them and run 'git commit' there, then push again"));
+        }
+        let committed = self.git.has_changes()?;
+        if committed {
             self.git.add_all()?;
             self.git.commit(message)?;
         }
-        self.git.push()
+        self.git.push()?;
+        Ok(PushInfo { committed })
     }
 
     pub fn pull(&self) -> Result<RestoreInfo> {
@@ -72,33 +89,33 @@ impl SyncService {
     }
 
     fn restore_items(&self, items: Vec<String>) -> Result<RestoreInfo> {
-        let mut info = RestoreInfo {
-            restored: Vec::new(),
-            backed_up: Vec::new(),
-        };
+        let mut info = RestoreInfo::default();
         let home = home_dir()?;
         let storage_root = self.tracker.host_storage_path();
 
         for relative_path in items {
             let repo_item = storage_path_for_relative(&storage_root, &relative_path)?;
-            if !repo_item.exists() {
+            if !stored_item_exists(&repo_item)? {
+                info.missing.push(relative_path);
                 continue;
             }
 
             let link_path = storage_path_for_relative(&home, &relative_path)?;
-            match FileSystem::symlink_status(&link_path, &repo_item)? {
-                SymlinkStatus::Valid => continue,
-                SymlinkStatus::Missing => {}
+            let status = FileSystem::symlink_status(&link_path, &repo_item)?;
+            if status == SymlinkStatus::Valid {
+                continue;
+            }
+            if repo_relation(&link_path, self.tracker.repo_path()) != RepoRelation::Separate {
+                info.refused.push(relative_path);
+                continue;
+            }
+            match status {
+                SymlinkStatus::Valid | SymlinkStatus::Missing => {}
                 SymlinkStatus::NotSymlink => {
                     FileSystem::backup_rename(&link_path)?;
                     info.backed_up.push(relative_path.clone());
                 }
-                SymlinkStatus::Stale { .. } => {
-                    fs::remove_file(&link_path).map_err(|err| {
-                        LnkError::filesystem(format!("failed to remove stale symlink: {err}"))
-                            .with_path(&link_path)
-                    })?;
-                }
+                SymlinkStatus::Stale { .. } => FileSystem::remove_symlink(&link_path)?,
             }
 
             FileSystem::create_relative_symlink(&repo_item, &link_path)?;
@@ -108,7 +125,7 @@ impl SyncService {
         Ok(info)
     }
 
-    fn ensure_initialized(&self) -> Result<()> {
+    pub(crate) fn ensure_initialized(&self) -> Result<()> {
         if self.git.is_git_repository() {
             Ok(())
         } else {
@@ -117,11 +134,23 @@ impl SyncService {
     }
 }
 
-fn home_dir() -> Result<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| LnkError::environment("home directory is unavailable"))
+/// Only "not there" counts as absent; a permission or I/O error is reported.
+pub(crate) fn stored_item_exists(path: &std::path::Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        // A parent that is a file also proves that the item does not exist.
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(err) => Err(
+            LnkError::filesystem(format!("unable to access managed file: {err}")).with_path(path),
+        ),
+    }
 }
 
 #[cfg(test)]

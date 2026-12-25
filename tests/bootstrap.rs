@@ -4,6 +4,7 @@ use std::fs;
 
 use common::{TestDir, assert_success, combined_output, git, run_lnk, seed_repo};
 
+#[cfg(unix)]
 #[test]
 fn init_runs_bootstrap_after_clone() {
     let root = TestDir::new("lnk-bootstrap");
@@ -36,6 +37,7 @@ fn init_runs_bootstrap_after_clone() {
     assert!(text.contains("Bootstrap completed successfully!"));
 }
 
+#[cfg(unix)]
 #[test]
 fn init_reports_bootstrap_failure_without_rolling_back_clone() {
     let root = TestDir::new("lnk-bootstrap");
@@ -63,6 +65,7 @@ fn init_reports_bootstrap_failure_without_rolling_back_clone() {
     assert!(text.contains("lnk bootstrap"));
 }
 
+#[cfg(unix)]
 #[test]
 fn bootstrap_runs_script_manually() {
     let root = TestDir::new("lnk-bootstrap");
@@ -82,8 +85,6 @@ fn bootstrap_runs_script_manually() {
         fs::read_to_string(repo.join("manual.txt")).unwrap(),
         "manual\n"
     );
-    #[cfg(unix)]
-    assert_bootstrap_mode_0755(&repo);
     let text = combined_output(&output);
     assert!(text.contains("Running bootstrap script"));
     assert!(text.contains("manual-bootstrap"));
@@ -105,13 +106,52 @@ fn bootstrap_prints_no_script_template() {
 }
 
 #[cfg(unix)]
-fn assert_bootstrap_mode_0755(repo: &std::path::Path) {
+#[test]
+fn bootstrap_leaves_a_committed_script_unchanged() {
     use std::os::unix::fs::PermissionsExt;
+
+    let root = TestDir::new("lnk-bootstrap");
+    let repo = seed_repo(&root, "lnk", &[("bootstrap.sh", "true\n")]);
+    common::set_mode(&repo.join("bootstrap.sh"), 0o644);
+
+    assert_success(&run_lnk(&repo, &["bootstrap"]));
 
     let mode = fs::metadata(repo.join("bootstrap.sh"))
         .unwrap()
         .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(mode, 0o755);
+        .mode();
+    assert_eq!(mode & 0o777, 0o644);
+    assert_eq!(common::git_stdout(&repo, &["status", "--porcelain"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn quiet_bootstrap_runs_the_script_and_prints_nothing() {
+    let root = TestDir::new("lnk-bootstrap");
+    let script = "echo to-stdout\necho to-stderr >&2\necho ran > ran.txt\n";
+    let remote = seed_repo(&root, "remote", &[("bootstrap.sh", script)]);
+    let repo = root.join("lnk");
+
+    for args in [
+        vec!["--quiet", "init", "-r", remote.to_str().unwrap()],
+        vec!["--quiet", "bootstrap"],
+    ] {
+        let output = run_lnk(&repo, &args);
+
+        assert_success(&output);
+        assert_eq!(combined_output(&output), "", "{args:?}");
+        assert_eq!(fs::read_to_string(repo.join("ran.txt")).unwrap(), "ran\n");
+        fs::remove_file(repo.join("ran.txt")).unwrap();
+    }
+}
+
+#[test]
+fn a_directory_named_bootstrap_sh_is_not_a_script() {
+    let root = TestDir::new("lnk-bootstrap");
+    let repo = seed_repo(&root, "lnk", &[("bootstrap.sh/file", "data\n")]);
+
+    let output = run_lnk(&repo, &["--no-emoji", "bootstrap"]);
+
+    assert_success(&output);
+    assert!(combined_output(&output).contains("No bootstrap script found"));
 }

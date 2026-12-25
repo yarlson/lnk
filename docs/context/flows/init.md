@@ -6,7 +6,7 @@ Entry point: `src/cli/init.rs` → `init::InitService::init`.
 
 1. Create the repo directory.
 2. If a `.git` already exists:
-   - `Git::is_lnk_repository()` → adopt silently and return.
+   - `Git::is_lnk_repository()` → adopt and return (rules in [repo-layout](../repo-layout.md#repo-detection-rules)).
    - Otherwise return `ErrorKind::GitRepoExists` with a suggestion to back up the existing repo.
 3. Else `git init -b main` (Git 2.28+); on failure, fall back to `git init` followed by `git symbolic-ref HEAD refs/heads/main`.
 
@@ -14,15 +14,16 @@ The user lands with an empty Git repo at the repo path and is prompted to `lnk a
 
 ## With a remote (`lnk init -r <url>`)
 
-1. If the repo path already contains `.lnk` or `.lnk.*` files (`has_user_content`), refuse with `ErrorKind::ManagedFilesExist` unless `--force`. The error suggests `lnk pull` instead.
+1. If the repo path has any content, refuse unless `--force`: `ErrorKind::ManagedFilesExist` when it has a `.lnk` file, else `ErrorKind::RepoNotEmpty`. With `--force`, the CLI prints a warning before it starts.
 2. `Git::clone_repo(url)`:
-   - Remove the repo path to ensure a clean clone target.
-   - `git clone <url> <repo_path>` from the parent directory (5-minute timeout).
+   - Refuse a repo path that contains the home directory.
+   - `git clone -- <url> <temporary sibling>` from the caller's directory, so a relative URL means what the user typed (5-minute timeout).
+   - On success, rename the old repo path aside, move the clone into place, and delete the old copy. A failed clone or swap leaves the old content where it was.
    - Set upstream: try `branch --set-upstream-to=origin/main main`, else `origin/master master`, else best-effort `origin/HEAD`.
 3. Unless `--no-bootstrap`, `BootstrapRunner::find_script()` looks for `bootstrap.sh` at the repo root and runs it via `bash bootstrap.sh` with the user's stdio. A bootstrap failure is reported but does not undo the clone — the user is told to retry with `lnk bootstrap`.
 4. The CLI prints next-step hints:
    - `lnk pull` to restore common symlinks.
-   - `lnk pull --host <host>` for each discovered host (enumerated via `init::host_configs` by listing `.lnk.*` files).
+   - `lnk pull --host <host>` for each discovered host (enumerated via `tracker::host_configs` by listing `.lnk.*` files).
    - `lnk add <file>` to start managing new files.
 
 ## Adopting an existing remote on a fresh repo

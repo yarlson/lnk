@@ -6,12 +6,12 @@ Conventions and invariants that are enforced by code or test, not aspirational s
 
 - All user-facing errors use `error::LnkError` with a stable `ErrorKind`, message, optional path, and optional suggestion.
 - The CLI surfaces errors only through `output::render_error`, which renders the path and suggestion uniformly with emoji/color settings.
-- clap parse errors stay in clap; service and execution errors go through the structured writer.
+- clap formats parse errors, and `--quiet` suppresses them too; service and execution errors go through the structured writer.
 
 ## Output
 
-- All formatted output flows through `output::Writer` and `output::Message`, never direct stdout/stderr writes except inherited bootstrap script stdio.
-- Color is decided by `--colors auto|always|never` plus `NO_COLOR` (env wins only in `auto` mode).
+- All formatted output flows through `output::Writer` and `output::Message`, never direct stdout/stderr writes except clap parse errors and bootstrap script stdio. `lnk diff` writes git's bytes unchanged.
+- Color is decided by `--colors auto|always|never` plus a non-empty `NO_COLOR` (env wins only in `auto` mode).
 - `--emoji` and `--no-emoji` are mutually exclusive (enforced via clap conflicts).
 - `--quiet`/`-q` suppresses all `Writer` output; the only signal is the exit code.
 - Auto-detection of TTY happens at command execution when building `OutputStyle`; explicit flags pin the config.
@@ -19,7 +19,7 @@ Conventions and invariants that are enforced by code or test, not aspirational s
 
 ## Path display
 
-- **Storage paths** shown in CLI output use `paths::ManagedPathContext::display_storage_path_for` to ensure consistent formatting across commands. The context computes the canonical storage location (accounting for host scoping), then displays it home-relative (with `~`) or `/`-stripped for paths outside `$HOME`.
+- **Storage paths** shown in CLI output use `paths::ManagedPathContext::display_storage_path_for` to ensure consistent formatting across commands. The context computes the storage location (accounting for host scoping), then displays it home-relative (with `~`).
 - **Source paths** in preview and batch output use `paths::display_source_path` to render home-relative paths (~/dir/file), allowing files with identical basenames in different directories to remain disambiguated. Falls back to the original input on path resolution failure.
 - When listing many files in batch output, only the first 5 entries are shown in detail, followed by "... and N more files" to keep output compact and readable.
 
@@ -30,9 +30,17 @@ Conventions and invariants that are enforced by code or test, not aspirational s
 
 ## Add/remove are atomic
 
-- `MutationService::add` executes in three phases (validate → process → git commit). Any failure rolls back all completed steps in reverse order.
+- `MutationService::add` executes in three phases (validate → process → git commit). Any failure rolls back all completed steps in reverse order, including the index file and the git index.
+- `rm` restores the same three states (symlink, `.lnk`, git index) when its commit fails.
+- Index files are replaced atomically (temporary file plus rename).
 - The unit of atomicity is one git commit per CLI invocation. Multi-file `add` produces a single commit (`lnk: added N files` / `lnk: added N files recursively`), not one per file.
 - `MutationService::remove` refuses to act unless the path is a symlink whose target matches the expected repo path; this is enforced through `FileSystem::symlink_status`.
+
+## Data safety
+
+- `add` and `rm` only accept paths inside the home directory. Anything else is a filesystem error.
+- Nothing is deleted before its replacement exists: clone goes to a temporary sibling first, and a cross-filesystem move copies before it removes.
+- `rm --force`, `pull` and `doctor` never remove or overwrite the lnk repository or a parent of it.
 
 ## Symlink shape
 
@@ -43,7 +51,10 @@ Conventions and invariants that are enforced by code or test, not aspirational s
 ## Git invocation
 
 - All git operations go through `git::Git`, which runs system `git` with a timeout: 30s for local operations, 5m for clone/push/pull.
-- `Git::is_lnk_repository` treats a Git repo as an lnk repo iff it has zero commits or every commit subject starts with `lnk:`. This is how init decides whether to adopt an existing `.git`.
+- Git runs with `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0` and no stdin, so it fails instead of asking for input.
+- Paths given to `git add`, `rm` and `reset` are literal (`--literal-pathspecs`).
+- Remote operations use `origin`, or the first remote when there is no `origin`.
+- `Git::is_lnk_repository` decides whether init adopts an existing `.git`; see [repo-layout](repo-layout.md#repo-detection-rules).
 - Commit subjects follow `lnk: <action> <object>` (e.g., `lnk: added .vimrc`, `lnk: removed .bashrc`, `lnk: cleaned N invalid entries`, `lnk: sync configuration files`).
 - If `user.name` / `user.email` are unset in the repo, `Git::ensure_git_config` writes `Lnk User` / `lnk@localhost` so commits never fail on a fresh machine.
 

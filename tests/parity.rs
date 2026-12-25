@@ -4,7 +4,7 @@ use std::{fs, path::Path, process::Output};
 
 use common::{
     TestDir, assert_failure, assert_success, combined_output, git, git_stdout, lnk_command,
-    run_lnk, run_lnk_with_home, seed_repo,
+    run_lnk, run_lnk_with_home,
 };
 
 #[test]
@@ -216,10 +216,11 @@ fn host_add_list_all_and_pull_host_smoke() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn bootstrap_clone_auto_run_and_manual_run_smoke() {
     let root = TestDir::new("lnk-parity-bootstrap");
-    let remote = seed_repo(
+    let remote = common::seed_repo(
         &root,
         "remote",
         &[
@@ -348,5 +349,5 @@ fn assert_relative_symlink(path: &Path) {
 fn symlink_target(path: &Path) -> String {
     let link = fs::read_link(path).unwrap();
     let absolute = path.parent().unwrap().join(link);
-    absolute.to_string_lossy().into_owned()
+    absolute.to_string_lossy().replace('\\', "/")
 }

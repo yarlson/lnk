@@ -17,8 +17,18 @@ pub enum TimeoutKind {
 #[derive(Debug, Clone)]
 pub struct GitOutput {
     pub status: ExitStatus,
-    pub stdout: String,
-    pub stderr: String,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl GitOutput {
+    pub fn stdout_text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+
+    pub fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).into_owned()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -36,11 +46,11 @@ impl GitTimeouts {
     }
 }
 
-pub fn run_git<const N: usize>(
+pub fn run_git(
     working_dir: &Path,
     timeouts: GitTimeouts,
     kind: TimeoutKind,
-    args: [&str; N],
+    args: &[&str],
 ) -> Result<GitOutput> {
     let output = run_git_raw(working_dir, timeouts, kind, args)?;
     if output.status.success() {
@@ -50,11 +60,11 @@ pub fn run_git<const N: usize>(
     }
 }
 
-pub fn run_git_raw<const N: usize>(
+pub fn run_git_raw(
     working_dir: &Path,
     timeouts: GitTimeouts,
     kind: TimeoutKind,
-    args: [&str; N],
+    args: &[&str],
 ) -> Result<GitOutput> {
     let timeout = timeouts.for_kind(kind);
     if timeout.is_zero() {
@@ -64,6 +74,10 @@ pub fn run_git_raw<const N: usize>(
     let mut child = Command::new("git")
         .args(args)
         .current_dir(working_dir)
+        // Messages are matched and shown in one language, and git never waits for input.
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -86,20 +100,18 @@ pub fn run_git_raw<const N: usize>(
             .try_wait()
             .map_err(|err| LnkError::git(format!("failed to wait for git: {err}")))?
         {
-            let stdout = join_pipe(stdout_reader)?;
-            let stderr = join_pipe(stderr_reader)?;
             return Ok(GitOutput {
                 status,
-                stdout,
-                stderr,
+                stdout: join_pipe(stdout_reader)?,
+                stderr: join_pipe(stderr_reader)?,
             });
         }
 
         if started.elapsed() >= timeout {
+            // Both can only fail if git has already exited. The readers stay
+            // detached: a grandchild can hold the pipes open long after git dies.
             let _ = child.kill();
             let _ = child.wait();
-            let _ = join_pipe(stdout_reader);
-            let _ = join_pipe(stderr_reader);
             return Err(LnkError::git_timeout());
         }
 
@@ -113,19 +125,30 @@ fn read_pipe(mut pipe: impl Read) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn join_pipe(handle: thread::JoinHandle<std::io::Result<Vec<u8>>>) -> Result<String> {
-    let bytes = handle
+fn join_pipe(handle: thread::JoinHandle<std::io::Result<Vec<u8>>>) -> Result<Vec<u8>> {
+    handle
         .join()
         .map_err(|_| LnkError::git("failed to join git output reader"))?
-        .map_err(|err| LnkError::git(format!("failed to read git output: {err}")))?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+        .map_err(|err| LnkError::git(format!("failed to read git output: {err}")))
 }
 
+/// Git reports merge conflicts and "nothing to commit" on stdout, not stderr.
 fn git_command_error(output: &GitOutput) -> LnkError {
-    let detail = output.stderr.trim();
+    let stderr = output.stderr_text();
+    let stdout = output.stdout_text();
+    let mut detail = vec![stderr.trim()];
+    if detail[0].is_empty()
+        || ["CONFLICT", "error:", "nothing to commit"]
+            .iter()
+            .any(|marker| stdout.contains(marker))
+    {
+        detail.push(stdout.trim());
+    }
+    detail.retain(|part| !part.is_empty());
+
     if detail.is_empty() {
         LnkError::git("git operation failed")
     } else {
-        LnkError::git("git operation failed").with_suggestion(detail)
+        LnkError::git("git operation failed").with_suggestion(detail.join("\n"))
     }
 }

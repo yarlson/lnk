@@ -18,7 +18,7 @@ A single error type (`error::LnkError`) carries a stable kind, message, optional
 
 1. `lnk init [-r url]` — create or clone the repo at `LNK_HOME` / `XDG_CONFIG_HOME/lnk` / `~/.config/lnk`. With `-r`, automatically locate and run `bootstrap.sh` unless `--no-bootstrap`.
 2. `lnk add <files>` — validate, move into the repo, create a relative symlink in place, append to the `.lnk` index, stage, and commit. Multi-file and recursive variants commit atomically with rollback on any failure.
-3. `lnk push [msg]` / `lnk pull` — `push` stages-all + commits dirty changes then `git push -u origin HEAD`; `pull` does `git pull` then walks the `.lnk` index to recreate any missing or stale symlinks.
+3. `lnk push [msg]` / `lnk pull` — `push` stages-all + commits dirty changes then pushes `HEAD` to the default remote; `pull` does `git pull` then walks the `.lnk` index to recreate any missing or stale symlinks.
 4. `lnk doctor [--dry-run]` — find invalid index entries (paths missing in storage) and broken symlinks, then fix them.
 
 ## System State
@@ -42,5 +42,5 @@ A single error type (`error::LnkError`) carries a stable kind, message, optional
 - Rust 1.93.1 for the released CLI.
 - clap for Rust CLI parsing.
 - System `git` invoked as a subprocess (with timeouts).
-- GoReleaser for Rust cross-platform binary releases (Linux and macOS amd64/arm64, Windows amd64) and Homebrew tap publishing.
+- GoReleaser for Rust cross-platform binary releases (static musl Linux and macOS amd64/arm64, Windows amd64) and Homebrew tap publishing.
 - GitHub Actions for Rust CI, release snapshot validation, release on tag push, and PR validation of the GoReleaser config.

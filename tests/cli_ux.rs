@@ -1,0 +1,123 @@
+//! Argument handling, help, styling and the text of command results.
+mod common;
+
+use std::fs;
+
+use common::{Sandbox, assert_success, combined_output, is_symlink};
+
+#[test]
+fn bare_invocation_prints_help_with_examples_and_succeeds() {
+    let sandbox = Sandbox::new("lnk-cli");
+
+    for args in [&[][..], &["--no-emoji"], &["help"]] {
+        let text = sandbox.ok(args);
+        assert!(text.contains("Examples:"), "{args:?}: {text}");
+        assert!(text.contains("Commands:"), "{args:?}: {text}");
+    }
+    assert!(sandbox.ok(&["help", "add"]).contains("--recursive"));
+    assert!(sandbox.ok(&["-v"]).starts_with("lnk "));
+}
+
+#[test]
+fn flags_are_accepted_after_positional_arguments() {
+    let sandbox = Sandbox::new("lnk-cli");
+    let file = sandbox.write(".vimrc", "data\n");
+
+    let preview = sandbox.ok(&["add", ".vimrc", "--dry-run"]);
+    assert!(preview.contains("Would add 1 files"), "{preview}");
+    assert!(!is_symlink(&file));
+
+    assert_eq!(
+        sandbox.ok(&["add", ".vimrc", "--host", "work", "--quiet"]),
+        ""
+    );
+    assert_eq!(sandbox.index(".lnk.work"), ".vimrc\n");
+    sandbox.ok(&["rm", ".vimrc", "--host", "work"]);
+
+    let text = sandbox.fail(&["add", "--dry-run"]);
+    assert!(text.contains("required"), "{text}");
+}
+
+#[test]
+fn conflicting_emoji_flags_fail_across_the_subcommand() {
+    let sandbox = Sandbox::new("lnk-cli");
+
+    let text = sandbox.fail(&["--emoji", "list", "--no-emoji"]);
+
+    assert!(text.contains("cannot be used with"), "{text}");
+    assert!(!sandbox.ok(&["--emoji=false", "list"]).contains("📋"));
+    assert!(sandbox.ok(&["--emoji", "list"]).contains("📋"));
+}
+
+#[test]
+fn quiet_silences_argument_errors() {
+    let sandbox = Sandbox::new("lnk-cli");
+
+    for args in [
+        &["--quiet", "nonsense"][..],
+        &["add", "--quiet", "--bogus"],
+        &["-q", "list", "--host"],
+    ] {
+        assert_eq!(sandbox.fail(args), "", "{args:?}");
+    }
+    assert!(sandbox.fail(&["nonsense"]).contains("nonsense"));
+}
+
+#[test]
+fn an_empty_host_is_rejected_by_every_command() {
+    let sandbox = Sandbox::new("lnk-cli");
+    sandbox.write(".vimrc", "data\n");
+
+    for args in [
+        &["list", "--host", ""][..],
+        &["add", "--host", "", ".vimrc"],
+        &["rm", "--host", "", ".vimrc"],
+        &["pull", "--host", ""],
+        &["doctor", "--host", ""],
+    ] {
+        let text = sandbox.fail(args);
+        assert!(text.contains("hostname is empty"), "{args:?}: {text}");
+    }
+}
+
+#[test]
+fn shows_normalized_home_relative_paths() {
+    let sandbox = Sandbox::new("lnk-cli");
+    sandbox.write(".vimrc", "data\n");
+    fs::create_dir_all(sandbox.home_path("sub")).unwrap();
+
+    let added = sandbox.ok(&["add", "sub/../.vimrc"]);
+    assert!(added.contains("~/.vimrc"), "{added}");
+    assert!(!added.contains(".."), "{added}");
+    let removed = sandbox.ok(&["rm", "./.vimrc"]);
+    assert!(!removed.contains("./"), "{removed}");
+}
+
+#[test]
+fn results_carry_the_original_emoji() {
+    let sandbox = Sandbox::new("lnk-cli");
+    sandbox.write(".vimrc", "data\n");
+
+    assert!(sandbox.ok(&["add", "--dry-run", ".vimrc"]).contains("🔍"));
+    assert!(sandbox.ok(&["add", ".vimrc"]).contains("✨"));
+    assert!(sandbox.ok(&["list"]).contains("🔗"));
+    assert!(sandbox.ok(&["status"]).contains("✅"));
+    assert!(sandbox.ok(&["doctor"]).contains("✅"));
+    assert!(sandbox.ok(&["rm", ".vimrc"]).contains("🗑️"));
+}
+
+#[test]
+fn init_shows_a_home_relative_location() {
+    let sandbox = Sandbox::new("lnk-cli");
+    let repo = sandbox.home_path(".config/lnk");
+
+    let output = sandbox
+        .command(&["--no-emoji", "init"])
+        .env("LNK_HOME", &repo)
+        .output()
+        .unwrap();
+
+    assert_success(&output);
+    let text = combined_output(&output);
+    assert!(text.contains("Location: ~/.config/lnk"), "{text}");
+}

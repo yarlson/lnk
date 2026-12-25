@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
 };
 
@@ -11,6 +11,22 @@ use crate::{
 };
 
 const BOOTSTRAP_SCRIPT: &str = "bootstrap.sh";
+
+/// Where the script's stdout and stderr go. Its stdin is always inherited.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ScriptOutput {
+    Inherit,
+    Discard,
+}
+
+impl ScriptOutput {
+    fn stdio(self) -> Stdio {
+        match self {
+            Self::Inherit => Stdio::inherit(),
+            Self::Discard => Stdio::null(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BootstrapRunner {
@@ -29,47 +45,23 @@ impl BootstrapRunner {
             return Err(LnkError::not_initialized());
         }
 
-        let script_path = self.script_path(BOOTSTRAP_SCRIPT);
-        if script_path.exists() {
-            return Ok(Some(BOOTSTRAP_SCRIPT.to_owned()));
-        }
-
-        Ok(None)
+        Ok(self
+            .is_script_file(BOOTSTRAP_SCRIPT)?
+            .then(|| BOOTSTRAP_SCRIPT.to_owned()))
     }
 
-    pub fn run_script_inherited(&self, script_name: &str) -> Result<()> {
-        self.run_script(
-            script_name,
-            Stdio::inherit(),
-            Stdio::inherit(),
-            Stdio::inherit(),
-        )
-    }
-
-    fn run_script(
-        &self,
-        script_name: &str,
-        stdout: Stdio,
-        stderr: Stdio,
-        stdin: Stdio,
-    ) -> Result<()> {
-        if script_name != BOOTSTRAP_SCRIPT {
+    /// Runs the script through `bash`, so its file mode never needs to change.
+    pub fn run_script(&self, script_name: &str, output: ScriptOutput) -> Result<()> {
+        if script_name != BOOTSTRAP_SCRIPT || !self.is_script_file(script_name)? {
             return Err(LnkError::bootstrap_not_found(script_name));
         }
-
-        let script_path = self.script_path(script_name);
-        if !script_path.exists() {
-            return Err(LnkError::bootstrap_not_found(script_name));
-        }
-
-        make_executable(&script_path)?;
 
         let status = Command::new("bash")
             .arg(script_name)
             .current_dir(self.repo_path.as_path())
-            .stdout(stdout)
-            .stderr(stderr)
-            .stdin(stdin)
+            .stdout(output.stdio())
+            .stderr(output.stdio())
+            .stdin(Stdio::inherit())
             .status()
             .map_err(LnkError::bootstrap_failed)?;
 
@@ -80,26 +72,21 @@ impl BootstrapRunner {
         }
     }
 
+    fn is_script_file(&self, script_name: &str) -> Result<bool> {
+        let path = self.script_path(script_name);
+        match fs::metadata(&path) {
+            Ok(metadata) => Ok(metadata.is_file()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(LnkError::filesystem(format!(
+                "failed to read bootstrap script: {err}"
+            ))
+            .with_path(path)),
+        }
+    }
+
     fn script_path(&self, script_name: &str) -> PathBuf {
         self.repo_path.as_path().join(script_name)
     }
-}
-
-#[cfg(unix)]
-fn make_executable(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let permissions = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(path, permissions).map_err(|err| LnkError::bootstrap_perms(path, err))
-}
-
-#[cfg(not(unix))]
-fn make_executable(path: &Path) -> Result<()> {
-    let mut permissions = fs::metadata(path)
-        .map_err(|err| LnkError::bootstrap_perms(path, err))?
-        .permissions();
-    permissions.set_readonly(false);
-    fs::set_permissions(path, permissions).map_err(|err| LnkError::bootstrap_perms(path, err))
 }
 
 #[cfg(test)]
@@ -150,5 +137,9 @@ mod tests {
             runner.find_script().unwrap(),
             Some("bootstrap.sh".to_owned())
         );
+
+        fs::remove_file(repo.as_path().join("bootstrap.sh")).unwrap();
+        fs::create_dir(repo.as_path().join("bootstrap.sh")).unwrap();
+        assert_eq!(runner.find_script().unwrap(), None);
     }
 }

@@ -1,11 +1,9 @@
-use std::path::PathBuf;
-
 use crate::{
     error::{LnkError, Result},
-    fs::{FileSystem, SymlinkStatus, storage_path_for_relative},
+    fs::{FileSystem, RepoRelation, SymlinkStatus, repo_relation, storage_path_for_relative},
     git::Git,
-    paths::{HostScope, RepoPath},
-    sync::SyncService,
+    paths::{HostScope, RepoPath, home_dir},
+    sync::{SyncService, stored_item_exists},
     tracker::Tracker,
 };
 
@@ -21,15 +19,17 @@ pub struct DoctorResult {
     pub invalid_entries: Vec<String>,
     pub broken_symlinks: Vec<String>,
     pub backed_up: Vec<String>,
+    /// Entries that cannot be restored without damaging the lnk repository.
+    pub unsafe_entries: Vec<String>,
 }
 
 impl DoctorResult {
     pub fn has_issues(&self) -> bool {
-        !self.invalid_entries.is_empty() || !self.broken_symlinks.is_empty()
+        self.total_issues() > 0
     }
 
     pub fn total_issues(&self) -> usize {
-        self.invalid_entries.len() + self.broken_symlinks.len()
+        self.invalid_entries.len() + self.broken_symlinks.len() + self.unsafe_entries.len()
     }
 }
 
@@ -51,6 +51,7 @@ impl DoctorService {
             invalid_entries: Vec::new(),
             broken_symlinks: Vec::new(),
             backed_up: Vec::new(),
+            unsafe_entries: Vec::new(),
         };
 
         for item in items {
@@ -61,14 +62,19 @@ impl DoctorService {
                     continue;
                 }
             };
-            if !repo_item.exists() {
+            if !stored_item_exists(&repo_item)? {
                 result.invalid_entries.push(item);
                 continue;
             }
 
             let link_path = storage_path_for_relative(&home, &item)?;
-            if FileSystem::symlink_status(&link_path, &repo_item)? != SymlinkStatus::Valid {
+            if FileSystem::symlink_status(&link_path, &repo_item)? == SymlinkStatus::Valid {
+                continue;
+            }
+            if repo_relation(&link_path, self.tracker.repo_path()) == RepoRelation::Separate {
                 result.broken_symlinks.push(item);
+            } else {
+                result.unsafe_entries.push(item);
             }
         }
 
@@ -103,8 +109,13 @@ impl DoctorService {
             .filter(|item| !invalid_entries.contains(item))
             .collect::<Vec<_>>();
         self.tracker.write_managed_items(kept)?;
-        self.git.add(&self.tracker.lnk_file_name())?;
-        self.git.commit(&cleaned_message(invalid_entries.len()))
+        let index = self.tracker.lnk_file_name();
+        self.git.add(&index)?;
+        // Dropping an entry that was never committed restores the committed index.
+        if self.git.has_staged_changes(&[index])? {
+            self.git.commit(&cleaned_message(invalid_entries.len()))?;
+        }
+        Ok(())
     }
 
     fn ensure_initialized(&self) -> Result<()> {
@@ -121,13 +132,6 @@ fn cleaned_message(count: usize) -> String {
         "lnk: cleaned {count} invalid {}",
         if count == 1 { "entry" } else { "entries" }
     )
-}
-
-fn home_dir() -> Result<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| LnkError::environment("home directory is unavailable"))
 }
 
 #[cfg(test)]
@@ -162,6 +166,7 @@ mod tests {
             invalid_entries: vec![".missing".to_owned()],
             broken_symlinks: vec![".bashrc".to_owned()],
             backed_up: Vec::new(),
+            unsafe_entries: Vec::new(),
         };
 
         assert!(result.has_issues());
