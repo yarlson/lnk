@@ -1,39 +1,27 @@
-# GoReleaser configuration for lnk
+# GoReleaser configuration for lnk Rust releases
 version: 2
 
 project_name: lnk
 
-before:
-  hooks:
-    # You may remove this if you don't use go modules.
-    - go mod tidy
-    # you may remove this if you don't need go generate
-    - go generate ./...
-
 builds:
-  - env:
-      - CGO_ENABLED=0
-    goos:
-      - linux
-      - windows
-      - darwin
-    goarch:
-      - amd64
-      - arm64
-    # Optional: exclude specific combinations
-    ignore:
-      - goos: windows
-        goarch: arm64
-    ldflags:
-      - -s -w
-      - -X main.version={{.Version}}
-      - -X main.buildTime={{.Date}}
-    main: ./main.go
+  - builder: rust
     binary: lnk
+    flags:
+      - --release
+      - --locked
+    env:
+      - LNK_VERSION={{ .Version }}
+    targets:
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-musl
+      - x86_64-apple-darwin
+      - aarch64-apple-darwin
+      # Preserve the current release matrix: no Windows arm64 artifact.
+      - x86_64-pc-windows-gnu
 
 archives:
   - id: default
-    # this name template makes the OS and Arch compatible with the results of uname.
+    # Keep install.sh-compatible archive names.
     name_template: >-
       {{ .ProjectName }}_
       {{- title .Os }}_

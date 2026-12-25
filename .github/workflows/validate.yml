@@ -7,11 +7,21 @@ on:
     branches: [main]
     paths:
       - ".goreleaser.yml"
-      - "main.go"
-      - "cmd/**"
-      - "internal/**"
-      - "go.mod"
-      - "go.sum"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/validate.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Makefile"
+      - "install.sh"
+      - "src/**"
+      - "tests/**"
+
+env:
+  RUST_TOOLCHAIN: "1.93.1"
+  GORELEASER_VERSION: "v2.14.3"
+  CARGO_ZIGBUILD_VERSION: "0.22.3"
+  ZIG_VERSION: "0.15.2"
 
 jobs:
   goreleaser:
@@ -22,21 +32,32 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Go
-        uses: actions/setup-go@v6
+      - name: Installer syntax check
+        run: bash -n install.sh
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
+          rustup default ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
         with:
-          go-version: "1.25"
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Install cargo-zigbuild
+        run: cargo install --locked cargo-zigbuild --version ${{ env.CARGO_ZIGBUILD_VERSION }}
 
       - name: Check GoReleaser config
         uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
-          version: latest
+          version: ${{ env.GORELEASER_VERSION }}
           args: check
 
       - name: Test GoReleaser build
         uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
-          version: latest
-          args: build --snapshot --clean
+          version: ${{ env.GORELEASER_VERSION }}
+          args: release --snapshot --clean

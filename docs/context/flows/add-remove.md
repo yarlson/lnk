@@ -2,65 +2,63 @@
 
 The `add` family is the most defensively-coded path in the codebase because it mutates user files, the index, and Git in three steps that can each fail.
 
-## Single-file add (`lnk add <file>`)
+## Validation (`lnk add <file> ...`)
 
-`cmd/add.go` routes single-file `add` to `Lnk.Add` (no progress, no batching) so existing CLI output stays unchanged. Steps in `filemanager.Manager.Add`:
+`src/cli/mutate.rs` routes `add` to `MutationService::add`. All checks run before the first change (`src/mutate/validate.rs`):
 
-1. `fs.ValidateFileForAdd` — must exist, must be a regular file or directory.
-2. Compute `absPath` (from CWD) and `relativePath` (home-relative; `/`-stripped for paths outside `$HOME`).
-3. `os.MkdirAll(filepath.Dir(destPath))` where `destPath = HostStoragePath()/relativePath`.
-4. Check the index — if `relativePath` is already in `.lnk`/`.lnk.<host>`, return `ErrAlreadyManaged`.
-5. `os.Stat` the source to capture mode info for the move.
-6. `fs.Move(absPath, destPath, info)` — `os.Rename` (file or directory).
-7. `fs.CreateSymlink(destPath, absPath)` — relative symlink. On failure, move the file back and return.
-8. `tracker.AddManagedItem(relativePath)` — read, append, sort, write.
-9. `git.Add(<gitPath>)` where `gitPath = relativePath` for common or `<host>.lnk/<relativePath>` for host scope.
-10. `git.Add(<index file>)`.
-11. `git.Commit("lnk: added <basename>")`.
+- The path exists and is a regular file or directory. Symlinks are refused.
+- It is inside the home directory, and is not the home directory. A symlinked parent must not lead out of the home directory. `..` after a symlink means the parent of the link's target, as for the operating system.
+- It is not the lnk repository, inside it, or a parent of it.
+- Its name is not reserved (see [repo-layout](../repo-layout.md#reserved-names)) and has no line break.
+- It is not already managed, and no parent is managed in any scope.
+- A directory holds no managed item (also when the item is named through a symlink or in another case) and no `.git` entry, and is not empty.
+- One command does not name the same file twice (compared by file identity) or a directory and a file inside it, also through a symlinked parent.
+- The storage path is free.
 
-Each Git/track step rolls back the prior steps (delete symlink, remove index entry, move file back) before returning.
+## Process and commit
 
-## Multi-file add (`lnk add <fileA> <fileB> ...`)
+For each file: `FileSystem::move_path` into storage, create the relative symlink, add the index entry. Then stage every storage path and the index, and make one commit: `lnk: added <basename>`, `lnk: added N files`, or `lnk: added N files recursively`.
 
-Routes to `AddMultiple`, which runs three explicit phases:
+A failure undoes the completed files in reverse order and restores the index file. Directories that become empty in storage are deleted. An undo step that depends on a failed step is skipped, and the error lists what could not be undone. A failed commit also unstages the changes.
 
-- **validatePaths** — for every path: validate, compute abs+relative, reject duplicates against the index, capture stat. Pure read-only; any failure aborts before touching the filesystem.
-- **processFiles** — for each validated file: ensure the destination directory, move into place, create the relative symlink, append to the index, push a rollback action onto a stack. Any failure unwinds the stack via `RollbackAll` (reverse order: delete symlink, remove index entry, move back).
-- **commitFiles** — `git add` every storage path, `git add` the index file, then a single `git.Commit("lnk: added N files")`. On any failure, `RollbackAll` plus an error.
-
-The result is exactly one commit per CLI invocation, even with hundreds of files.
-
-Success output lists up to 5 source files, rendered home-relative (~/dir/file) via `displaySourcePath` to disambiguate files with identical basenames in different directories. If more than 5 files were added, additional files are collapsed into "... and N more files".
+Success output lists up to 5 source files, rendered home-relative (~/dir/file) via `display_source_path`, then "... and N more files".
 
 ## Recursive add (`lnk add --recursive <dir>...`)
 
-`AddRecursiveWithProgress` walks each path with `filepath.Walk`, collecting regular files and symlinks into a flat list, then forwards to `AddMultiple`. If the total exceeds 10 files (`progressThreshold`) and the caller passes a progress callback, progress is reported per file; otherwise progress is skipped to keep tests deterministic.
+Walks each directory and collects regular files. Symlinks and `.git` entries are skipped. The files then go through the same pipeline.
 
-Progress updates with carriage-return redraws (format: `⏳ Processing N/Total: file`) are only emitted when output is a terminal (`Writer.IsTerminal()`). In non-TTY contexts (piped output), progress text is omitted entirely.
-
-Success output lists the first 5 files with source paths rendered home-relative (~/dir/file). If more than 5 files were added, remaining files are collapsed into "... and N more files" to keep the listing compact.
+With more than 10 files, progress (`⏳ Processing N/Total: file`) is shown only when stdout is a terminal, and the line is cleared at the end.
 
 ## Dry run (`lnk add --dry-run`)
 
-`PreviewAdd` runs the validation pass only — walking directories iff `recursive` — and returns the list of files that would be added. It uses the same duplicate-check against the index but performs no moves, no symlinks, no Git operations.
+`MutationService::preview_add` runs the validation pass only — walking directories iff `recursive` — and returns the list of files that would be added. It uses the same duplicate-check against the index but performs no moves, no symlinks, no Git operations.
 
-Output displays all files using `displaySourcePath`, which renders paths as home-relative (~/dir/file) to disambiguate files with identical basenames in different directories. The dry-run preview is not truncated; all matched files are shown for full verification before committing changes.
+Output displays all files using `display_source_path`, which renders paths as home-relative (~/dir/file) to disambiguate files with identical basenames in different directories. The dry-run preview is not truncated; all matched files are shown for full verification before committing changes.
 
 ## Remove (`lnk rm <file>`)
 
-`filemanager.Manager.Remove`:
+`MutationService::remove`:
 
-1. Compute `absPath`, then `fs.ValidateSymlinkForRemove(absPath, repoPath)` — must be a symlink whose resolved target lives inside `repoPath`. Otherwise `ErrNotManaged` with a suggestion.
-2. Compute `relativePath`, confirm it appears in the index (else `ErrNotManaged`).
-3. `os.Readlink` to get the target, `os.Stat` the target for its mode.
-4. `os.Remove` the symlink.
-5. `tracker.RemoveManagedItem`.
-6. `git.Remove(<gitPath>)` — uses `--cached` (and `-r` for directories) so storage stays on disk for the next step.
-7. `git.Add(<index file>)`, `git.Commit("lnk: removed <basename>")`.
-8. `fs.Move(target, absPath, info)` — restore the original file or directory in place of the symlink.
+1. Compute the home-relative path and confirm it is in the index (else `ErrorKind::NotManaged`). For paths that leave home, see [entries from the Go version](#entries-from-the-go-version).
+2. Confirm the path is a symlink to the expected stored file.
+3. Confirm the stored file exists. Nothing has changed up to here.
+4. Remove the symlink.
+5. Move the stored file back.
+6. Remove the index entry.
+7. `git rm --cached`, stage the index, commit `lnk: removed <basename>`.
 
-Output displays the removal summary with path formatting and confirms the original file was restored. When `--host` is set, the host name is included in the success message.
+A failure in steps 5-7 puts back the stored file, symlink, index entry and git index. After success, parent directories that are now empty in storage are deleted.
+
+Both forms of `rm` refuse an entry that belongs to git, an index or host storage, and an entry that a symlink inside the repository would lead elsewhere.
+
+Output displays the removal summary and confirms the original file was restored. When `--host` is set, the host name is included in the success message.
 
 ## Force remove (`lnk rm --force <file>`)
 
-`RemoveForce` is for cases where the symlink is already gone or pointing nowhere useful. It skips the symlink validation, best-effort-removes the symlink, removes the index entry, best-effort `git rm --cached`, commits `lnk: force removed <basename>`, then deletes the storage copy under the repo path with `os.RemoveAll`. There is no original file to restore in this path. Output explicitly states "Tracking cleanup only — no file was restored to your home directory" so the user understands the asymmetry. When `--host` is set, the host name is included in the message.
+`MutationService::remove_force` is for cases where the symlink is already gone. It removes the home path only if it is a symlink to the expected file; anything else is kept and reported. It then drops the index entry, commits `lnk: force removed <basename>`, and deletes the stored copy. If the commit fails, the symlink, index entry and git index are restored.
+
+Output explicitly states "Tracking cleanup only — no file was restored to your home directory". When `--host` is set, the host name is included in the message.
+
+## Entries from the Go version
+
+The Go version also added paths outside the home directory, and indexed them by the absolute path without the leading `/`. It indexed a path below a symlinked parent that leaves home by its home-relative name. When the home-directory check rejects a `rm` or `rm --force` argument, lnk looks that name up in the active index. If it is not tracked, the check's error stands. It also stands for an outside path when `~/<name>` is lnk's link to the stored copy, because the entry is then in use there. Windows has no outside-home names.

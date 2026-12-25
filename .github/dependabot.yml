@@ -11,7 +11,7 @@ updates:
       actions:
         # Combine all images of last week
         patterns: ["*"]
-  - package-ecosystem: gomod
+  - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly

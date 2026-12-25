@@ -18,16 +18,34 @@ lnk push "done"                                # commit & push
 curl -sSL https://raw.githubusercontent.com/yarlson/lnk/main/install.sh | bash
 ```
 
+The script installs to `/usr/local/bin`. It uses `sudo` only when that directory is not writable. Set `INSTALL_DIR` to install elsewhere:
+
+```bash
+curl -sSL https://raw.githubusercontent.com/yarlson/lnk/main/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
+```
+
 Or with Homebrew:
 
 ```bash
+brew tap yarlson/lnk
 brew install lnk
 ```
 
 Or grab a binary from [releases](https://github.com/yarlson/lnk/releases), or build from source:
 
 ```bash
-go install github.com/yarlson/lnk@latest
+cargo install --locked --git https://github.com/yarlson/lnk lnk
+```
+
+## Shell completion
+
+`lnk completion <shell>` prints a completion script. Add one line to your shell's startup file:
+
+```bash
+eval "$(lnk completion bash)"                                # ~/.bashrc
+source <(lnk completion zsh)                                 # ~/.zshrc, after compinit
+lnk completion fish | source                                 # ~/.config/fish/config.fish
+lnk completion powershell | Out-String | Invoke-Expression   # $PROFILE
 ```
 
 ## How it works
@@ -60,6 +78,8 @@ lnk add --host laptop ~/.ssh/config       # host-specific
 lnk add --dry-run ~/.tmux.conf            # preview first
 ```
 
+`lnk add` only takes files and directories inside your home directory, also after symlinked parents are resolved. It refuses symlinks, empty directories, the home directory itself, the lnk repository and its parents, and a directory that contains a Git repository. `--recursive` skips symlinks and `.git`.
+
 ### Sync
 
 ```bash
@@ -81,7 +101,7 @@ lnk rm ~/.vimrc                           # moves file back, removes symlink
 lnk rm --force ~/.bashrc                  # tracking cleanup only (no file restoration)
 ```
 
-`--force` is for cleanup when the symlink is already gone (e.g., you deleted it manually). It removes the entry from `.lnk` and the stored file from the repo, but does **not** restore anything to your home directory. Use normal `lnk rm` for a full removal with restoration.
+`--force` is for cleanup when the symlink is already gone (e.g., you deleted it manually). It removes the entry from `.lnk` and the stored file from the repo, but does **not** restore anything to your home directory. It leaves a regular file, or a link that lnk did not make, where it is. Use normal `lnk rm` for a full removal with restoration.
 
 ### List
 
@@ -98,7 +118,7 @@ lnk doctor --dry-run                      # preview issues
 lnk doctor                                # fix broken symlinks & stale entries
 ```
 
-When restoring symlinks, if a real file exists at the target location (not a symlink), it will be renamed to `<path>.lnk-backup` to preserve your data before the symlink is created. Check for `.lnk-backup` files after running `doctor` or `pull` if you expect them.
+When restoring symlinks, if a real file exists at the target location (not a symlink), it will be renamed to `<path>.lnk-backup` to preserve your data before the symlink is created. If that backup path already exists, `lnk` stops instead of overwriting it. Check for `.lnk-backup` files after running `doctor` or `pull` if you expect them.
 
 ### Bootstrap
 
@@ -109,6 +129,8 @@ lnk init -r <url> --no-bootstrap          # skip auto-bootstrap
 lnk bootstrap                             # run manually
 ```
 
+The script runs through `bash`, so it does not need the executable bit. With `--quiet`, its output is discarded.
+
 ## New machine setup
 
 ```bash
@@ -118,6 +140,8 @@ lnk pull --host $(hostname)
 ```
 
 That's it. Bootstrap runs automatically, symlinks get restored, you're working.
+
+`lnk init -r` does not replace a repository directory that already has content. `--force` replaces it, and only after the clone succeeds.
 
 ## Commands
 
@@ -133,6 +157,7 @@ That's it. Bootstrap runs automatically, symlinks get restored, you're working.
 | `pull [--host H]`                                  | Pull and restore symlinks                   |
 | `doctor [--host H] [--dry-run]`                    | Find and fix repo health issues             |
 | `bootstrap`                                        | Run bootstrap.sh from repo                  |
+| `completion <shell>`                               | Print a shell completion script             |
 
 ## Global Options
 
@@ -160,7 +185,8 @@ Available with all commands:
 ```bash
 git clone https://github.com/yarlson/lnk.git
 cd lnk
-make check    # fmt, vet, lint, test
+make check    # fmt, clippy, test, build
+make goreleaser-snapshot
 ```
 
 ## License
