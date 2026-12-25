@@ -5,6 +5,8 @@ use std::fs;
 
 use common::{Sandbox, assert_regular_file, git, is_symlink};
 
+/// Hard-link identity uses `(dev, ino)`, which stable `std` exposes on Unix only.
+#[cfg(unix)]
 #[test]
 fn rejects_the_same_file_listed_under_two_names() {
     let sandbox = Sandbox::new("lnk-safe-add");
