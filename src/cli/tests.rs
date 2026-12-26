@@ -146,3 +146,14 @@ fn init_command_parses_phase_four_flags() {
     assert!(sub_matches.get_flag("force"));
     assert!(sub_matches.get_flag("no-bootstrap"));
 }
+
+#[test]
+fn cd_command_accepts_no_positional_arguments() {
+    let matches = command().try_get_matches_from(["lnk", "cd"]).unwrap();
+    assert_eq!(matches.subcommand_name(), Some("cd"));
+
+    let err = command()
+        .try_get_matches_from(["lnk", "cd", "extra"])
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::UnknownArgument);
+}

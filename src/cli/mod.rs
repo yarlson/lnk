@@ -11,6 +11,7 @@ use crate::output;
 use crate::paths::{HostName, HostScope};
 
 mod bootstrap;
+mod cd;
 mod completion;
 mod doctor;
 mod init;
@@ -163,6 +164,7 @@ pub fn command() -> Command {
         .subcommand(sync::pull_command())
         .subcommand(doctor::command())
         .subcommand(bootstrap::command())
+        .subcommand(cd::command())
         .subcommand(completion::command())
 }
 
@@ -209,6 +211,7 @@ pub fn execute_matches(matches: &ArgMatches) -> crate::error::Result<()> {
         Some(("add", sub_matches)) => mutate::execute_add(sub_matches, settings, style),
         Some(("rm", sub_matches)) => mutate::execute_rm(sub_matches, settings, style),
         Some(("bootstrap", _)) => bootstrap::execute(settings, style),
+        Some(("cd", _)) => cd::execute(settings, style),
         Some(("list", sub_matches)) => list::execute(sub_matches, settings, style),
         Some(("status", _)) => status::execute(settings, style),
         Some(("diff", _)) => sync::execute_diff(settings, style),

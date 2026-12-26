@@ -9,8 +9,8 @@ use std::{
 
 use crate::error::{LnkError, Result};
 
-/// Set by Git for its hooks, and able to point every command at another repository.
-const REPOSITORY_OVERRIDES: [&str; 7] = [
+/// Set by Git for hooks or repo overrides, and able to point commands at another repository.
+pub(crate) const REPOSITORY_OVERRIDES: [&str; 14] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -18,7 +18,20 @@ const REPOSITORY_OVERRIDES: [&str; 7] = [
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_CONFIG",
 ];
+
+pub(crate) fn clear_repository_overrides(command: &mut Command) {
+    for name in REPOSITORY_OVERRIDES {
+        command.env_remove(name);
+    }
+}
 /// Time to collect output that git wrote just before it exited at the deadline.
 const MIN_DRAIN: Duration = Duration::from_millis(500);
 
@@ -86,9 +99,7 @@ pub fn run_git_raw(
     }
 
     let mut command = Command::new("git");
-    for name in REPOSITORY_OVERRIDES {
-        command.env_remove(name);
-    }
+    clear_repository_overrides(&mut command);
     set_terminal_prompt(&mut command, std::io::stdin().is_terminal());
     let mut child = command
         .args(args)

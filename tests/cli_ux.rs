@@ -190,7 +190,7 @@ fn completion_prints_a_script_for_each_shell() {
         let output = sandbox.lnk(&["completion", shell]);
         assert_success(&output);
         let script = String::from_utf8(output.stdout).unwrap();
-        for expected in [marker, "add", "pull"] {
+        for expected in [marker, "add", "pull", "cd"] {
             assert!(script.contains(expected), "{shell} lacks {expected}");
         }
     }

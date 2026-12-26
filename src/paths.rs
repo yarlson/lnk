@@ -12,6 +12,12 @@ use crate::{
     tracker::EDITOR_SWAP_SUFFIXES,
 };
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) enum RepoPathOrigin {
+    Absolute,
+    Relative,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct RepoPath(PathBuf);
 
@@ -34,8 +40,32 @@ impl RepoPath {
 
     /// The configured repository path, made absolute against the current directory.
     pub fn from_env() -> Self {
-        let configured = Self::resolve(RepoPathInput::from_env());
-        Self(normalize_absolute(&configured.0))
+        Self::resolve_with_origin(RepoPathInput::from_env(), None).0
+    }
+
+    pub(crate) fn resolve_with_origin(
+        input: RepoPathInput,
+        caller_dir: Option<&Path>,
+    ) -> (Self, RepoPathOrigin) {
+        let configured = Self::resolve(input);
+        if configured.0.is_absolute() {
+            return (
+                Self(normalize_lexical(&configured.0)),
+                RepoPathOrigin::Absolute,
+            );
+        }
+        let resolved = match caller_dir {
+            Some(dir) => normalize_lexical(&dir.join(&configured.0)),
+            None => normalize_absolute(&configured.0),
+        };
+        let absolute = if resolved.is_absolute() {
+            resolved
+        } else {
+            std::path::absolute(&configured.0)
+                .map(|path| normalize_lexical(&path))
+                .unwrap_or(resolved)
+        };
+        (Self(absolute), RepoPathOrigin::Relative)
     }
 
     pub fn as_path(&self) -> &Path {
