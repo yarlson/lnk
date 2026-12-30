@@ -1,4 +1,5 @@
 pub mod bootstrap;
+pub mod cd;
 pub mod cli;
 pub mod config;
 pub mod doctor;

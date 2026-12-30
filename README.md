@@ -131,6 +131,15 @@ lnk bootstrap                             # run manually
 
 The script runs through `bash`, so it does not need the executable bit. With `--quiet`, its output is discarded.
 
+### Open the repository
+
+```bash
+lnk cd                                    # open a shell in the lnk repository
+exit                                      # return to your previous shell
+```
+
+`lnk cd` starts a new shell in your dotfiles repository so you can inspect or edit files and run Git commands directly. It uses `$SHELL` (falling back to `/bin/sh`) on macOS and Linux, and `%COMSPEC%` (falling back to `cmd.exe`) on Windows. With `--quiet`, `lnk`'s opening notice is suppressed while the shell runs normally.
+
 ## New machine setup
 
 ```bash
@@ -157,6 +166,7 @@ That's it. Bootstrap runs automatically, symlinks get restored, you're working.
 | `pull [--host H]`                                  | Pull and restore symlinks                   |
 | `doctor [--host H] [--dry-run]`                    | Find and fix repo health issues             |
 | `bootstrap`                                        | Run bootstrap.sh from repo                  |
+| `cd`                                               | Open a shell in the lnk repository          |
 | `completion <shell>`                               | Print a shell completion script             |
 
 ## Global Options

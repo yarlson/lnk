@@ -8,6 +8,9 @@ use crate::{
 
 pub use self::clone::CloneOutcome;
 pub use self::command::GitTimeouts;
+#[cfg(test)]
+pub(crate) use self::command::REPOSITORY_OVERRIDES;
+pub(crate) use self::command::clear_repository_overrides;
 use self::command::{GitOutput, TimeoutKind};
 pub use self::remote::StatusInfo;
 

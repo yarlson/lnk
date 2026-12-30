@@ -21,7 +21,8 @@ pub const EXAMPLES: &str = "\
   lnk list --all                     # Show all configurations
   lnk pull --host work               # Pull host-specific changes
   lnk push \"setup complete\"          # Sync to remote
-  lnk bootstrap                      # Run bootstrap script manually";
+  lnk bootstrap                      # Run bootstrap script manually
+  lnk cd                             # Open a shell in the lnk repository";
 
 pub const COLOR_RED: &str = "\x1b[31m";
 pub const COLOR_YELLOW: &str = "\x1b[33m";

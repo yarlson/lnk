@@ -40,6 +40,7 @@ fn readme_command_and_global_option_matrix_matches_rust_binary_help() {
             &["--host", "--dry-run"],
         ),
         CommandSpec::new("bootstrap", "`bootstrap`", &[]),
+        CommandSpec::new("cd", "`cd`", &[]),
     ] {
         assert!(
             readme.contains(spec.readme_signature),
